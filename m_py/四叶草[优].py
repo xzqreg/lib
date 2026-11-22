@@ -54,7 +54,7 @@ BOOTSTRAP = "https://yzysap.oss-cn-hangzhou.aliyuncs.com/xzl.txt"
 UA = "MiniVideo/2.1.0 (Android; Mobile)"
 DEVICE_ID = "TANq0FVZbPDaAAxrurGpOg"
 DEVICE_SECRET = "E15tEHt513B5gB0CEhaR2mwSa10FBKNT650nVEGGfvY="   # base64(32B)
-ACCOUNT = ("qqboy", "Qqboy@362421")
+ACCOUNT = ("qqbo", "Qqboy@362421")
 PAGE_SIZE = 20
 TIMEOUT = (6, 20)
 
@@ -68,8 +68,40 @@ _JPYS = {"base": JPYS_BASE, "key": JPYS_KEY}
 TOKEN_FILE = os.path.join(tempfile.gettempdir(), "syc_token.json")
 BASE_FILE = os.path.join(tempfile.gettempdir(), "syc_base.json")
 JPYS_FILE = os.path.join(tempfile.gettempdir(), "syc_jpys.json")
+DETAIL_FILE = os.path.join(tempfile.gettempdir(), "syc_detail.json")
+PLAY_FILE = os.path.join(tempfile.gettempdir(), "syc_play.json")
 
 ORDERS = [("最新", "new"), ("评分", "score"), ("最热", "hot")]
+
+
+def _cache_get(path, key, ttl):
+    """本地缓存读取（详情/播放地址），过期或损坏都当没有"""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            it = json.load(f).get(key) or {}
+        if it.get("v") and it.get("ts", 0) + ttl > time.time():
+            return it["v"]
+    except Exception:
+        pass
+    return None
+
+
+def _cache_put(path, key, val, keep=80):
+    try:
+        d = {}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            d = {}
+        d[key] = {"ts": time.time(), "v": val}
+        if len(d) > keep:
+            for k in sorted(d, key=lambda x: d[x].get("ts", 0))[:len(d) - keep]:
+                d.pop(k, None)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+    except Exception:
+        pass
 
 
 class _Client(object):
@@ -84,7 +116,8 @@ class _Client(object):
         try:
             with open(TOKEN_FILE, "r", encoding="utf-8") as f:
                 d = json.load(f)
-            if d.get("token") and d.get("exp", 0) > time.time():
+            # 换账号后旧缓存必须作废，否则会一直拿着旧号的 token 吃 429
+            if d.get("acct") == ACCOUNT[0] and d.get("token") and d.get("exp", 0) > time.time():
                 self.token = d["token"]
                 self.exp = d["exp"]
         except Exception:
@@ -116,7 +149,7 @@ class _Client(object):
     def _save(self):
         try:
             with open(TOKEN_FILE, "w", encoding="utf-8") as f:
-                json.dump({"token": self.token, "exp": self.exp}, f)
+                json.dump({"token": self.token, "exp": self.exp, "acct": ACCOUNT[0]}, f)
         except Exception:
             pass
 
@@ -174,7 +207,14 @@ class _Client(object):
             headers["Content-Type"] = "application/json; charset=utf-8"
             headers["X-Body-Hash"] = body_hash
             headers["X-Encrypt"] = "1"
-        r = requests.request(method, url, data=data, headers=headers, timeout=TIMEOUT)
+        try:
+            r = requests.request(method, url, data=data, headers=headers, timeout=TIMEOUT)
+        except Exception:
+            # 连不上：接口域名换了，拉一次引导地址再试（签名与 host 无关，可复用）
+            if not _refresh_base():
+                raise
+            url = self.base + path + (("?" + query) if query else "")
+            r = requests.request(method, url, data=data, headers=headers, timeout=TIMEOUT)
         try:
             j = r.json()
         except Exception:
@@ -184,12 +224,13 @@ class _Client(object):
                 j = json.loads(self._dec(j["data"]))
             except Exception:
                 return {"code": -1, "message": "解密失败", "data": None}
-        if retry and isinstance(j, dict) and j.get("code") in (401, 4429):
-            if j.get("code") == 401:
+        if retry and isinstance(j, dict) and j.get("code") in (401, 4429, 429, 4411):
+            # token 失效 / 被限流 / 游客关闭：清掉 token 重登一次再试
+            if j.get("code") != 429 or not self.token:
                 self.token = ""
                 self.exp = 0
-                if self.login():
-                    return self.call(method, path, params, body, retry=False)
+            if self.login():
+                return self.call(method, path, params, body, retry=False)
         return j
 
     def login(self):
@@ -211,6 +252,28 @@ class _Client(object):
 
 
 _C = _Client()
+
+
+def _refresh_base():
+    """从 xzl.txt 拉最新接口域名（官方换 IP 时源能自己恢复），成功就落盘"""
+    try:
+        txt = requests.get(BOOTSTRAP, timeout=8).text
+        for line in txt.splitlines():
+            line = line.strip()
+            if line.startswith("http"):
+                nb = line.rstrip("/") + "/api/"
+                if nb != _C.base:
+                    _C.base = nb
+                    try:
+                        with open(BASE_FILE, "w", encoding="utf-8") as f:
+                            json.dump({"base": nb}, f)
+                    except Exception:
+                        pass
+                    print("[四叶草] 接口地址已更新 →", nb)
+                return True
+    except Exception:
+        pass
+    return False
 
 
 # --------------------------------------------------------------------------- 工具
@@ -500,6 +563,10 @@ class Spider(_BaseSpider):
 
     def detailContent(self, ids):
         vod_id = ids[0] if isinstance(ids, (list, tuple)) else ids
+        # 详情缓存：从播放页返回 / 重复进详情不再重新请求（30 分钟）
+        hit = _cache_get(DETAIL_FILE, str(vod_id), 1800)
+        if hit:
+            return {"list": [hit]}
         res = _C.call("GET", "videos/detail/%s" % vod_id)
         d = res.get("data") or {}
         froms, urls = [], []
@@ -524,6 +591,7 @@ class Spider(_BaseSpider):
             "vod_play_from": "$$$".join(froms) if froms else "默认",
             "vod_play_url": "$$$".join(urls),
         })
+        _cache_put(DETAIL_FILE, str(vod_id), vod)
         return {"list": [vod]}
 
     # ---------------- 播放
@@ -535,31 +603,49 @@ class Spider(_BaseSpider):
         url, token, parse, sp, ua = parts
         header = {"User-Agent": ua} if ua else {}
 
+        # 播放地址缓存（30 分钟）：同一集重看不重复请求，也降低触发限流的概率
+        ck = "%s|%s" % (sp, url)
+        hit = _cache_get(PLAY_FILE, ck, 1800)
+        if hit:
+            if sp == "2" or url.startswith("jp://"):
+                header = {"User-Agent": JPYS_UA}
+            return {"parse": 0, "playUrl": "", "url": hit, "header": header}
+
         # 1) 金牌 jp:// —— 客户端解析（跟 App 一样）
         if sp == "2" or url.startswith("jp://"):
             play = _jpys_parse(url)
             if play:
                 header = {"User-Agent": JPYS_UA}
+                _cache_put(PLAY_FILE, ck, play)
             return {"parse": 0, "playUrl": "", "url": play, "header": header}
 
         # 2) server_parse=1 —— 服务端解析
         play = ""
+        last = ""
         if sp != "0" and _C.ensure_token():
             for attempt in range(3):
                 try:
                     res = _C.call("POST", "player/parse", None,
                                   {"parse_api": parse, "url": url, "token": token})
+                    last = "%s %s" % (res.get("code"), res.get("message"))
                     d = res.get("data") or {}
                     play = d.get("url") or d.get("proxy_url") or ""
                     if play or res.get("code") != 429:
                         break
-                except Exception:
+                except Exception as e:
+                    last = str(e)[:60]
                     play = ""
                 time.sleep(0.8 + 0.8 * attempt)
+        else:
+            last = "登录失败"
 
         # 3) server_parse=0 或服务端没给 —— 用 parse 配置的 JSON 接口自己解
         if not play and sp != "1" and parse.startswith("http"):
             play = _client_parse(parse, url, ua)
+        if not play:
+            print("[四叶草] 播放失败 %s | %s" % (flag, last))
+        else:
+            _cache_put(PLAY_FILE, ck, play)
 
         return {"parse": 0, "playUrl": "", "url": play, "header": header}
 
