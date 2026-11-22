@@ -43,7 +43,7 @@ except Exception:  # 桌面 DsPlayer / 独立运行
 
 # --------------------------------------------------------------------------- 常量
 HOST = "103.236.60.72"
-PORT = 19987
+PORT = 19981
 BASE = "/app/bn"
 KEY_IDS = "83e093e7caf460c8de4bd75f1faf22d77383f62165d48ed2011eaf227f59e06e"
 CLIENT_VERSION = "6.0.6"
