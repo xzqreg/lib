@@ -10,6 +10,15 @@
       "filterable": 0
     },
     {
+      "key": "py_新云帧享",
+      "name": "新云帧享.py",
+      "type": 3,
+      "api": "./新云帧享.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
       "key": "py_iysdq1_spider",
       "name": "iysdq1_spider.py",
       "type": 3,
