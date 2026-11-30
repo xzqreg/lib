@@ -118,15 +118,6 @@
       "filterable": 1
     },
     {
-      "key": "py_新韩剧网剧",
-      "name": "新韩剧网[剧]",
-      "type": 3,
-      "api": "./新韩剧网[剧].py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1
-    },
-    {
       "key": "py_橘汁优",
       "name": "橘汁[优]",
       "type": 3,
