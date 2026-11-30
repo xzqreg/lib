@@ -82,10 +82,10 @@
       "filterable": 1
     },
     {
-      "key": "py_TVB云播4K剧",
-      "name": "TVB云播4K[剧]",
+      "key": "py_小柠檬.py",
+      "name": "小柠檬",
       "type": 3,
-      "api": "./TVB云播4K[剧].py",
+      "api": "./小柠檬.py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
