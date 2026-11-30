@@ -25,6 +25,7 @@
 import re
 import sys
 import json
+import time
 
 import requests
 
@@ -49,6 +50,16 @@ class Spider(BaseSpider):
     PAGE_SIZE = 12
     MAX_PAGECOUNT = 999  # ★ 分页上限，避免壳因过大的 pagecount 不渲染
 
+    # 源站 /api/play-url 限流实测（2026-11-30）：
+    #   * 正常请求 0.06~0.6 秒
+    #   * 令牌桶式限流：平均每 3~10 秒才放行 1 次，单次成功率约 20~30%，
+    #     429 和成功会交替出现（不是固定窗口，干等 25 秒也没用）
+    #   => 只解析用户点的那一条线路，撞 429 就短间隔重试几次，
+    #      不做多源并发、不做后台预热，把配额全留给当前这一次点播。
+    PLAY_CACHE_TTL = 1800             # 播放地址缓存 30 分钟（地址自带 auth_key）
+    RETRY_GAP = 2.5                   # 每次重试间隔（秒）
+    PLAY_DEADLINE = 20                # 单条线路最多磨这么久（秒），约 8 次机会
+
     # 安卓壳会调这个拿依赖清单；APK 里已内置 requests，其它一律不用
     def getDependence(self):
         return ["requests"]
@@ -69,11 +80,15 @@ class Spider(BaseSpider):
         self.session = requests.Session()
         self.session.headers.update(self.headers)
         self.line_name_map = {
+            "bilibili": "哔哩哔哩线路",
+            "qiyi": "爱奇艺线路",
             "qq": "腾讯官方线路",
+            "youku": "优酷官方线路",
             "covip": "自建线路",
             "bfzym3u8": "普通线路二",
             "jsm3u8": "普通线路一",
         }
+        self._play_cache = {}
         return self
 
     def destroy(self):
@@ -258,22 +273,46 @@ class Spider(BaseSpider):
             rsp.encoding = "utf-8"
             html = rsp.text
 
-            name = pic = desc = year = actor = director = ""
+            name = pic = desc = year = actor = director = area = ""
             m = re.search(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)
             if m:
                 try:
                     data = json.loads(m.group(1))
-                    for g in data.get("@graph", []):
-                        if g.get("@type") == "TVSeries":
-                            name = g.get("name", "")
-                            pic = g.get("image", "")
-                            desc = g.get("description", "")
-                            year = g.get("datePublished", "")
-                            actor = g.get("actor", "")
-                            director = g.get("director", "")
+                    graph = data.get("@graph") or []
+                    # 电影是 Movie、剧集是 TVSeries，动漫/综艺也走这两类，
+                    # 原来只认 TVSeries，所以电影全变成「未知影片」
+                    for g in graph:
+                        t = g.get("@type")
+                        if t in ("TVSeries", "Movie", "TVEpisode", "CreativeWork", "VideoObject"):
+                            name = g.get("name") or ""
+                            pic = g.get("image") or g.get("thumbnailUrl") or ""
+                            desc = g.get("description") or ""
+                            year = g.get("datePublished") or ""
+                            actor = g.get("actor") or ""
+                            director = g.get("director") or ""
+                            co = g.get("countryOfOrigin")
+                            if isinstance(co, dict):
+                                area = co.get("name") or ""
+                            elif isinstance(co, str):
+                                area = co
                             break
                 except Exception:
                     pass
+
+            # JSON-LD 没给全时，从页面 meta / 标题兜底，别再出现「未知影片」
+            if not name:
+                for pat in (r'<meta property="og:title" content="([^"]+)"',
+                            r'<h1[^>]*class="[^"]*vod-name[^"]*"[^>]*>([^<]+)</h1>',
+                            r'<title>([^<]+)</title>'):
+                    mm = re.search(pat, html)
+                    if mm:
+                        name = re.sub(r'\s*[-_|]\s*极速追剧.*$', "", mm.group(1)).strip()
+                        if name:
+                            break
+            if not pic:
+                mm = re.search(r'<meta property="og:image" content="([^"]+)"', html)
+                if mm:
+                    pic = mm.group(1)
 
             play_data = self._parse_play_from_html(html, vod_id)
             if not play_data["url"]:
@@ -290,7 +329,7 @@ class Spider(BaseSpider):
                 "vod_name": name or "未知影片",
                 "vod_pic": pic,
                 "vod_year": year,
-                "vod_area": "中国大陆",
+                "vod_area": area or "中国大陆",
                 "vod_actor": actor,
                 "vod_director": director,
                 "vod_content": desc,
@@ -333,32 +372,99 @@ class Spider(BaseSpider):
         return False
 
     # ---------------- 播放解析 ----------------
+    def _play_api(self, vod_id, play_from, index):
+        """请求 /api/play-url，只解析用户点的那一条线路。
+
+        限流是令牌桶：平均每 3~10 秒放行 1 次，单次成功率 20~30%，
+        429 和成功会交替出现，所以按「截止时间 + 固定间隔」重试几次。
+        返回 (data_dict 或 None, 错误说明)
+        """
+        deadline = time.time() + self.PLAY_DEADLINE
+        params = {"vodId": vod_id, "playFrom": play_from, "index": index}
+        last = ""
+        while True:
+            try:
+                rsp = self.session.get(self.host + "/api/play-url",
+                                       params=params, timeout=15)
+            except Exception as e:
+                last = "请求异常: %s" % e
+            else:
+                body = rsp.text or ""
+                if body.lstrip().startswith("{"):
+                    try:
+                        return rsp.json(), ""
+                    except Exception:
+                        last = "返回不是合法 JSON"
+                elif rsp.status_code == 429:
+                    last = "接口限流(429)"
+                else:
+                    last = "HTTP %s" % rsp.status_code
+            # 还有时间就按固定间隔再试
+            if time.time() + self.RETRY_GAP > deadline:
+                break
+            time.sleep(self.RETRY_GAP)
+        return None, last or "接口无响应"
+
+    def _cache_get(self, key):
+        item = self._play_cache.get(key)
+        if not item:
+            return ""
+        url, ts = item
+        if time.time() - ts > self.PLAY_CACHE_TTL:
+            self._play_cache.pop(key, None)
+            return ""
+        return url
+
+    def _cache_put(self, key, url):
+        # 简单上限，避免长时间运行把内存撑大
+        if len(self._play_cache) > 300:
+            self._play_cache.clear()
+        self._play_cache[key] = (url, time.time())
+
     def playerContent(self, flag="", id="", vipFlags=None):
         id = str(id or "")
-        try:
-            parts = id.split("|")
-            if len(parts) != 3:
-                return {"parse": 1, "url": "", "msg": "id 格式错误"}
-            vod_id, play_from, index = parts
-            rsp = self.session.get(
-                self.host + "/api/play-url",
-                params={"vodId": vod_id, "playFrom": play_from, "index": index},
-                timeout=15,
-            )
-            data = rsp.json()
-            play_url = data.get("url") or (data.get("data") or {}).get("url") or ""
-            if not play_url:
-                return {"parse": 1, "url": "", "msg": "API 未返回播放地址"}
-            header = {
-                "User-Agent": self.headers["User-Agent"],
-                "Referer": self.host + "/",
-            }
-            if ".m3u8" in play_url or ".mp4" in play_url:
-                # 直连源站地址，不做本地清洗代理
-                return {"parse": 0, "url": play_url, "header": header}
-            return {"parse": 1, "url": play_url, "header": self.headers}
-        except Exception as e:
-            return {"parse": 1, "url": "", "msg": f"解析失败: {str(e)}"}
+        parts = id.split("|")
+        if len(parts) != 3:
+            return {"parse": 1, "url": "", "msg": "id 格式错误"}
+        vod_id, play_from, index = parts
+        header = {
+            "User-Agent": self.headers["User-Agent"],
+            "Referer": self.host + "/",
+        }
+
+        ck = "%s|%s|%s" % (vod_id, play_from, index)
+        hit = self._cache_get(ck)
+        if hit:
+            return {"parse": 0, "playUrl": "", "url": hit, "header": header}
+
+        data, err = self._play_api(vod_id, play_from, index)
+        if data is None:
+            return {"parse": 1, "url": "", "msg": "解析失败: %s" % err}
+
+        # 源站用 mode 区分：native = 直链，iframe = 需要外部解析页
+        mode = str(data.get("mode") or "native").lower()
+        play_url = str(data.get("url") or "")
+        if not play_url:
+            play_url = str((data.get("data") or {}).get("url") or "") \
+                if isinstance(data.get("data"), dict) else ""
+        if not play_url:
+            msg = data.get("msg") or "接口未返回播放地址"
+            return {"parse": 1, "url": "", "msg": str(msg)}
+
+        # 源站下发的 headers 优先
+        extra = data.get("headers")
+        if isinstance(extra, dict):
+            for k, v in extra.items():
+                if isinstance(k, str) and isinstance(v, str):
+                    header[k] = v
+
+        if mode == "iframe":
+            # 真需要网页解析的线路才交给壳解析
+            return {"parse": 1, "playUrl": "", "url": play_url, "header": header}
+
+        # native：一律直链（bilibili/qiyi/youku 等都是 m3u8，不再按后缀猜）
+        self._cache_put(ck, play_url)
+        return {"parse": 0, "playUrl": "", "url": play_url, "header": header}
 
     # ---------------- 解析辅助 ----------------
     def _parse_list(self, html):
@@ -412,6 +518,13 @@ class Spider(BaseSpider):
                 })
         return videos
 
+    @staticmethod
+    def _clean_ep_name(name, fallback):
+        """选集名里不能出现 $ 和 #，否则会破坏 vod_play_url 的分隔"""
+        s = re.sub(r'[\$\#]', " ", str(name or "")).strip()
+        s = re.sub(r'\s+', " ", s)
+        return s or fallback
+
     def _parse_play_from_html(self, html, vod_id):
         pattern = re.compile(
             r'<a[^>]+href="/vodplay/' + re.escape(vod_id) +
@@ -420,12 +533,15 @@ class Spider(BaseSpider):
         )
         groups = {}
         for m in pattern.finditer(html):
-            key, index, ep_name = m.group(1), m.group(2), m.group(3).strip()
+            key, index, ep_name = m.group(1), m.group(2), m.group(3)
             groups.setdefault(key, []).append((int(index), ep_name))
         sources = []
         for key, eps in groups.items():
             eps.sort(key=lambda x: x[0])
-            episodes = [f"{name}${vod_id}|{key}|{idx}" for idx, name in eps]
+            episodes = []
+            for idx, raw in eps:
+                ep = self._clean_ep_name(raw, "第%d集" % idx)
+                episodes.append("%s$%s|%s|%d" % (ep, vod_id, key, idx))
             sources.append({
                 "name": self.line_name_map.get(key, key),
                 "episodes": episodes,
@@ -489,10 +605,17 @@ if __name__ == "__main__":
 
         print("\n8. playerContent · 腾讯官方")
         res = spider.playerContent("腾讯官方线路", "561|qq|1", [])
-        print("parse:", res.get("parse"), "| 直链:", str(res.get("url", ""))[:70])
+        print("parse:", res.get("parse"), "| msg:", res.get("msg"),
+              "| 直链:", str(res.get("url", ""))[:70])
 
         print("\n9. playerContent · 普通线路二")
         res = spider.playerContent("普通线路二", "561|bfzym3u8|1", [])
-        print("parse:", res.get("parse"), "| 直链:", str(res.get("url", ""))[:70])
+        print("parse:", res.get("parse"), "| msg:", res.get("msg"),
+              "| 直链:", str(res.get("url", ""))[:70])
+
+        print("\n10. playerContent · 哔哩哔哩（重点：必须 parse=0 直链）")
+        res = spider.playerContent("哔哩哔哩线路", "2810|bilibili|1", [])
+        print("parse:", res.get("parse"), "| msg:", res.get("msg"),
+              "| 直链:", str(res.get("url", ""))[:70])
     finally:
         spider.destroy()
