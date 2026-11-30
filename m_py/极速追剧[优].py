@@ -1,173 +1,65 @@
+# -*- coding: utf-8 -*-
 """
 @header({
   searchable: 1,
   filterable: 1,
   quickSearch: 1,
-  title: 'mock',
+  title: '极速追剧',
   lang: 'hipy',
 })
 """
+"""
+极速追剧 (jisuzhuiju.com) TVBox / hipy 源 · 安卓4.x 适配版
+
+适配依据 安卓四依赖.txt（Pyramid / Chaquopy, CPython 3.8, 只有 armeabi-v7a）：
+  * 依赖只用 requests（APK 内置），不用 lxml / bs4 / Crypto，纯正则解析
+  * 严格 Python 3.8 语法（无 3.9+ 泛型注解、removeprefix、zoneinfo）
+  * Spider 继承 base.spider.Spider，补齐 getDependence / searchContentPage /
+    localProxy / isVideoFormat / manualVideoCheck
+  * categoryContent 的 extend 同时兼容 dict 和 JSON 字符串（安卓传字符串）
+  * init 的 extend 支持 JSON 配置覆盖 host
+  * 不做本地 HLS 清洗代理：盒子常禁监听端口，且广告清洗效果有限，
+    播放一律返回源站直链，由播放器自己处理
+"""
 
 import re
+import sys
 import json
-import requests
-import threading
-from urllib.parse import quote, urljoin, urlparse, parse_qs
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from socketserver import ThreadingMixIn
 
-# ===== TVBox / Termux 兼容层 =====
+import requests
+
+# ===== 安卓4 (Pyramid/Chaquopy) / TVBox / Termux 兼容层 =====
 try:
+    sys.path.append("..")
     from base.spider import Spider as BaseSpider
     RUN_IN_TVBOX = True
-except ImportError:
+except Exception:
     RUN_IN_TVBOX = False
-    class BaseSpider:
+
+    class BaseSpider(object):
         def init(self, extend=""): pass
-        def getName(self): return "mock"
-# =================================
-
-
-# ==================== HLS 转发工具（只绝对化，不清广告） ====================
-
-def absolutize_m3u8(text, base_url):
-    """把 m3u8 里的相对分片地址补成绝对地址，播放器才能直连 CDN 拉分片"""
-    try:
-        p = urlparse(base_url)
-        base_dir = p.path.rsplit("/", 1)[0] + "/"
-        base = f"{p.scheme}://{p.netloc}{base_dir}"
-        out = []
-        for line in text.splitlines():
-            s = line.strip()
-            if s and not s.startswith("#"):
-                out.append(urljoin(base, s))
-            else:
-                out.append(line)
-        return "\n".join(out)
-    except Exception:
-        return text
-
-
-class HLSProxyServer:
-    _server = None
-    _port = 0
-    _lock = threading.Lock()
-
-    class _ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
-        daemon_threads = True
-        allow_reuse_address = True
-
-    @classmethod
-    def start(cls, config):
-        with cls._lock:
-            if cls._server is not None:
-                return cls._port
-            for port in range(9979, 9999):
-                try:
-                    handler = cls._make_handler(config)
-                    srv = cls._ThreadingHTTPServer(("127.0.0.1", port), handler)
-                    threading.Thread(target=srv.serve_forever, daemon=True).start()
-                    cls._server = srv
-                    cls._port = port
-                    return port
-                except OSError:
-                    continue
-                except Exception:
-                    continue
-            return 0
-
-    @classmethod
-    def stop(cls):
-        with cls._lock:
-            if cls._server is not None:
-                try:
-                    cls._server.shutdown()
-                except Exception:
-                    pass
-                cls._server = None
-                cls._port = 0
-
-    @classmethod
-    def _make_handler(cls, config):
-        default_ua = config.get("ua", "Mozilla/5.0")
-        default_ref = config.get("referer", "")
-
-        class Handler(BaseHTTPRequestHandler):
-            def _rewrite_master(self, text, base_url):
-                port = HLSProxyServer._port
-                if port <= 0:
-                    return text
-                out = []
-                for line in text.splitlines():
-                    s = line.strip()
-                    if not s or s.startswith("#"):
-                        out.append(line)
-                        continue
-                    absolute = urljoin(base_url, s)
-                    if ".m3u8" in absolute.lower():
-                        out.append(f"http://127.0.0.1:{port}/?url={quote(absolute, safe='')}")
-                    else:
-                        out.append(absolute)
-                return "\n".join(out)
-
-            def _do_fetch(self):
-                try:
-                    parsed = urlparse(self.path)
-                    params = parse_qs(parsed.query)
-                    target = params.get("url", [""])[0]
-                    if not target:
-                        self.send_response(400)
-                        self.end_headers()
-                        return
-                    headers = {"User-Agent": default_ua, "Accept": "*/*"}
-                    if default_ref:
-                        headers["Referer"] = default_ref
-                    r = requests.get(target, headers=headers, timeout=15)
-                    text = r.content.decode("utf-8", "replace")
-                    if "#EXT-X-STREAM-INF" in text:
-                        # 主播放列表：子 playlist 继续走代理（保证 UA/Referer 一直生效）
-                        text = self._rewrite_master(text, target)
-                    else:
-                        # 媒体播放列表：只绝对化，不清广告
-                        text = absolutize_m3u8(text, target)
-                    body = text.encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/vnd.apple.mpegurl")
-                    self.send_header("Access-Control-Allow-Origin", "*")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    if self.command != "HEAD":
-                        self.wfile.write(body)
-                except Exception:
-                    try:
-                        self.send_response(502)
-                        self.end_headers()
-                    except Exception:
-                        pass
-
-            def do_GET(self): self._do_fetch()
-            def do_HEAD(self): self._do_fetch()
-            def do_OPTIONS(self):
-                self.send_response(200)
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "*")
-                self.end_headers()
-
-            def log_message(self, *args): pass
-
-        return Handler
+        def destroy(self): pass
+        def getName(self): return "极速追剧"
+# ==========================================================
 
 
 # ==================== 主类 ====================
 
 class Spider(BaseSpider):
-    PROXY_LINES = {"bfzym3u8", "jsm3u8"}
     PAGE_SIZE = 12
-    MAX_PAGECOUNT = 999
+    MAX_PAGECOUNT = 999  # ★ 分页上限，避免壳因过大的 pagecount 不渲染
+
+    # 安卓壳会调这个拿依赖清单；APK 里已内置 requests，其它一律不用
+    def getDependence(self):
+        return ["requests"]
+
+    def getName(self):
+        return "极速追剧"
 
     def init(self, extend=""):
-        self.host = "https://jisuzhuiju.com"
+        # 安卓端 extend 可能是 JSON 字符串：{"host": "..."} 用来换域名
+        cfg = self._safe_dict(extend)
+        self.host = str(cfg.get("host") or "https://jisuzhuiju.com").rstrip("/")
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                           "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -182,23 +74,13 @@ class Spider(BaseSpider):
             "bfzym3u8": "普通线路二",
             "jsm3u8": "普通线路一",
         }
-        # 代理只用来转发 m3u8（带 UA/Referer + 绝对化），不再清洗广告
-        self.proxy_config = {
-            "ua": self.headers["User-Agent"],
-            "referer": self.host + "/",
-        }
+        return self
 
     def destroy(self):
         try:
-            HLSProxyServer.stop()
+            self.session.close()
         except Exception:
             pass
-
-    def getName(self):
-        return "极速追剧"
-
-    def getDependence(self):
-        return []
 
     @staticmethod
     def _safe_dict(v):
@@ -228,21 +110,6 @@ class Spider(BaseSpider):
         if isinstance(v, str):
             return [v] if v else []
         return [str(v)]
-
-    # 智能 Referer：按直链域名匹配
-    def _guess_referer(self, url):
-        low = (url or "").lower()
-        if "qq.com" in low or "gtimg" in low or "qpic" in low or "tencent" in low:
-            return "https://v.qq.com/"
-        if "mgtv" in low:
-            return "https://www.mgtv.com/"
-        if "iqiyi" in low or "qy.net" in low:
-            return "https://www.iqiyi.com/"
-        if "youku" in low or "ykimg" in low:
-            return "https://www.youku.com/"
-        if "bilibili" in low or "bilivideo" in low:
-            return "https://www.bilibili.com/"
-        return self.host + "/"
 
     # ---------------- 首页分类 + 筛选 ----------------
     def homeContent(self, filter=False):
@@ -275,6 +142,7 @@ class Spider(BaseSpider):
 
     # ---------------- 筛选构建 ----------------
     def _filter_options(self, key):
+        """返回某筛选维度的选项列表"""
         if key == "type":
             return [
                 {"n": "全部", "v": ""}, {"n": "剧情", "v": "7"},
@@ -323,6 +191,7 @@ class Spider(BaseSpider):
         return keys
 
     def _build_filter_objects(self, tid):
+        """★ homeContent 用：list of {key,name,value} 对象"""
         name_map = {"type": "类型", "area": "地区", "year": "年份", "sort": "排序"}
         return [
             {"key": k, "name": name_map[k], "value": self._filter_options(k)}
@@ -330,9 +199,10 @@ class Spider(BaseSpider):
         ]
 
     def _build_filters_dict(self, tid):
+        """★ categoryContent 用：dict {key: [options]}，与 iysdq1_spider.py 对齐"""
         return {k: self._filter_options(k) for k in self._filter_keys_for(tid)}
 
-    # ---------------- 分类列表 ----------------
+    # ---------------- 分类列表 ★ 核心修复 ★ ----------------
     def categoryContent(self, tid="1", pg="1", filter=False, extend=None):
         tid = str(tid or "1")
         try:
@@ -355,10 +225,12 @@ class Spider(BaseSpider):
             html = rsp.text
             videos = self._parse_list(html)
 
+            # ★ 修复1：pagecount 用「当前页 + 1」策略，避免 4082 这种超大值让壳不渲染
             has_next = bool(re.search(r'下一页|下页|尾页', html))
             if not has_next and videos:
                 has_next = len(videos) >= self.PAGE_SIZE
             pagecount = pg_num + 1 if has_next else pg_num
+            # 保险：极端情况也不超过上限
             if pagecount > self.MAX_PAGECOUNT:
                 pagecount = self.MAX_PAGECOUNT
 
@@ -368,6 +240,7 @@ class Spider(BaseSpider):
                 "pagecount": pagecount,
                 "limit": self.PAGE_SIZE,
                 "total": pagecount * self.PAGE_SIZE,
+                # ★ 修复2：filters 用 dict 格式（{key: [options]}），与 iysdq1 对齐
                 "filters": self._build_filters_dict(tid),
             }
         except Exception:
@@ -445,8 +318,19 @@ class Spider(BaseSpider):
         except Exception:
             return {"list": []}
 
+    # 安卓壳（FongMi/Pyramid）翻页搜索走这个
     def searchContentPage(self, key="", quick=False, pg="1"):
         return self.searchContent(key, quick, pg)
+
+    # 安卓壳要求的空实现：不走本源的本地代理转发
+    def localProxy(self, params):
+        return [404, "text/plain", ""]
+
+    def isVideoFormat(self, url):
+        return False
+
+    def manualVideoCheck(self):
+        return False
 
     # ---------------- 播放解析 ----------------
     def playerContent(self, flag="", id="", vipFlags=None):
@@ -465,22 +349,14 @@ class Spider(BaseSpider):
             play_url = data.get("url") or (data.get("data") or {}).get("url") or ""
             if not play_url:
                 return {"parse": 1, "url": "", "msg": "API 未返回播放地址"}
-
             header = {
                 "User-Agent": self.headers["User-Agent"],
-                "Referer": self._guess_referer(play_url),
+                "Referer": self.host + "/",
             }
-
             if ".m3u8" in play_url or ".mp4" in play_url:
-                # 普通线路（bfzym3u8 / jsm3u8）：走本地代理转发 m3u8（带 UA/Referer + 绝对化）
-                if play_from in self.PROXY_LINES and ".m3u8" in play_url:
-                    port = HLSProxyServer.start(self.proxy_config)
-                    if port > 0:
-                        proxy_url = f"http://127.0.0.1:{port}/?url={quote(play_url, safe='')}"
-                        return {"parse": 0, "url": proxy_url, "header": header}
-                # 官方线路（qq / covip）及兜底：直连 + 智能 Referer
+                # 直连源站地址，不做本地清洗代理
                 return {"parse": 0, "url": play_url, "header": header}
-            return {"parse": 1, "url": play_url, "header": header}
+            return {"parse": 1, "url": play_url, "header": self.headers}
         except Exception as e:
             return {"parse": 1, "url": "", "msg": f"解析失败: {str(e)}"}
 
@@ -537,7 +413,6 @@ class Spider(BaseSpider):
         return videos
 
     def _parse_play_from_html(self, html, vod_id):
-        # 线路名与顺序保持原样，按页面出现顺序
         pattern = re.compile(
             r'<a[^>]+href="/vodplay/' + re.escape(vod_id) +
             r'-([A-Za-z0-9]+)-(\d+)\.html"[^>]*>([^<]+)</a>',
@@ -547,7 +422,6 @@ class Spider(BaseSpider):
         for m in pattern.finditer(html):
             key, index, ep_name = m.group(1), m.group(2), m.group(3).strip()
             groups.setdefault(key, []).append((int(index), ep_name))
-
         sources = []
         for key, eps in groups.items():
             eps.sort(key=lambda x: x[0])
@@ -562,23 +436,32 @@ class Spider(BaseSpider):
         }
 
 
-# ================= Termux 本地测试 =================
+# ================= Termux / 桌面本地测试 =================
 if __name__ == "__main__":
     spider = Spider()
     spider.init()
     try:
         print("=" * 60)
-        print("0. homeVideoContent")
+        print("接口自检（安卓4 壳要求的空实现）")
+        print("getName:", spider.getName(), "| getDependence:", spider.getDependence())
+        print("localProxy:", spider.localProxy({}))
+        print("isVideoFormat:", spider.isVideoFormat("a.mp4"),
+              "| manualVideoCheck:", spider.manualVideoCheck())
+        print("\n0. homeVideoContent")
         res = spider.homeVideoContent()
         print("首页影片数:", len(res.get("list", [])))
 
         print("\n1. homeContent")
         res = spider.homeContent(True)
         print("filters 频道:", list(res.get("filters", {}).keys()))
+        print("filters[1] 是 list:", isinstance(res["filters"]["1"], list))
 
         print("\n2. categoryContent · extend=dict")
         res = spider.categoryContent("1", "1", True, {"area": "大陆", "year": "2025"})
-        print("影片数:", len(res.get("list", [])), "| pagecount:", res.get("pagecount"))
+        print("影片数:", len(res.get("list", [])),
+              "| pagecount:", res.get("pagecount"),
+              "| filters 是 dict:", isinstance(res.get("filters"), dict))
+        print("filters keys:", list(res.get("filters", {}).keys()))
 
         print("\n3. categoryContent · extend=JSON字符串")
         res = spider.categoryContent("1", "1", True, '{"area":"大陆","year":"2025"}')
@@ -600,15 +483,16 @@ if __name__ == "__main__":
         res = spider.searchContent("兰香", True)
         print("结果数:", len(res.get("list", [])))
 
-        print("\n8. playerContent · 腾讯官方（应 parse=0 直连 + v.qq.com Referer）")
-        res = spider.playerContent("腾讯官方线路", "561|qq|1", [])
-        print("parse:", res.get("parse"),
-              "| Referer:", (res.get("header") or {}).get("Referer"),
-              "| 走代理:", res.get("url", "").startswith("http://127.0.0.1"))
+        print("\n7b. searchContentPage")
+        res = spider.searchContentPage("兰香", True, "1")
+        print("结果数:", len(res.get("list", [])))
 
-        print("\n9. playerContent · 普通线路二（应 parse=0 走本地代理）")
+        print("\n8. playerContent · 腾讯官方")
+        res = spider.playerContent("腾讯官方线路", "561|qq|1", [])
+        print("parse:", res.get("parse"), "| 直链:", str(res.get("url", ""))[:70])
+
+        print("\n9. playerContent · 普通线路二")
         res = spider.playerContent("普通线路二", "561|bfzym3u8|1", [])
-        print("parse:", res.get("parse"),
-              "| 走代理:", res.get("url", "").startswith("http://127.0.0.1"))
+        print("parse:", res.get("parse"), "| 直链:", str(res.get("url", ""))[:70])
     finally:
         spider.destroy()
