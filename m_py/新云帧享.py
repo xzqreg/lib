@@ -590,6 +590,26 @@ def pick_urls(obj):
            [u for u in out if not u.lower().startswith("https://")]
 
 
+def _is_mp4_source(data, urls):
+    """判断这组返回是不是「老电视也能播」的 mp4 云盘源。
+
+    安卓4 盒子的播放器解不了 HLS fMP4（EXT-X-MAP + VERSION:7），
+    但标准 MP4 没问题。站点在 t=2 / y=1 时会下发云盘 mp4
+    （yuanType=mp4 / yuanName=yunpan），优先用这个。
+    """
+    data = data if isinstance(data, dict) else {}
+    yuan_type = str(data.get("yuanType") or "").lower()
+    yuan_name = str(data.get("yuanName") or "").lower()
+    if yuan_type == "mp4" or "yunpan" in yuan_name:
+        return True
+    # 兜底：地址本身就以 .mp4 结尾（云盘直链通常没有扩展名，主要靠上面的标记）
+    for u in (urls or []):
+        path = str(u).split("?")[0].lower()
+        if path.endswith(".mp4"):
+            return True
+    return False
+
+
 # ============================ 缓存 ============================
 _CACHE = {}
 _CACHE_LOCK = threading.Lock()
@@ -685,8 +705,17 @@ class Spider(BaseSpider):
 
     # ---------------------------- 取流 -------------------------
     def _play_once(self, vid, idx, ji, vuk):
-        """一轮四组参数（站点只认其中某一组，命中即返回）。返回 (urls, 拒绝原因, 是否广告拦截)。"""
+        """一轮四组参数（站点只认其中某一组，命中即返回）。返回 (urls, 拒绝原因, 是否广告拦截)。
+
+        参数 t / y 决定片源类型，实测：
+          * t=0,y=0 → 站点自有 m3u8，剧集多是 fMP4（EXT-X-MAP + VERSION:7），
+            安卓4 老盒子的播放器普遍解不了，表现为「点了黑屏/播不了」；
+          * t=2 或 y=1 → 云盘源，yuanType=mp4，标准 H.264(avc1) MP4，
+            老电视能直接播。
+        所以这里优先取 mp4 云盘源，取不到再回退 m3u8。
+        """
         combos = [(0, 0, 1), (2, 0, 1), (0, 1, 1), (0, 0, 0)]
+        mp4_urls, m3u8_urls = [], []
         msg, ad_block = "", False
         for t, y, isjiid in combos:
             qs = ("/vc/api/video/playurl?sid=%s&ji=%s&jiIndex=%d&t=%d&y=%d&isjiid=%d"
@@ -699,10 +728,20 @@ class Spider(BaseSpider):
             obj = _jparse(decrypt_text(text))
             if not obj:
                 continue
+            data = obj.get("data") or {}
+            # 站点有时会用 png/图片占位（yuanType=png），那是没有片源的占位图，
+            # 不能当成可播地址，否则会盖掉后面真正可用的 mp4 源
+            ytype = str(data.get("yuanType") or "").lower()
+            if ytype in ("png", "jpg", "jpeg", "gif", "webp"):
+                continue
             urls = pick_urls(obj)
             if urls:
-                return urls, "", False
-            data = obj.get("data") or {}
+                if _is_mp4_source(data, urls):
+                    mp4_urls = urls
+                    break          # mp4 源最兼容，拿到就不用再试
+                if ytype in ("m3u8", "hls", "") and not m3u8_urls:
+                    m3u8_urls = urls
+                continue
             hint = str(obj.get("msg") or data.get("tishi") or "").strip()
             if int(obj.get("code") or 0) == 10306 or "广告" in hint:
                 # 站点把本设备算成「老设备」，必须看广告才给直链（我们拿不到 SDK 回调）
@@ -710,6 +749,14 @@ class Spider(BaseSpider):
                 return [], hint or "站点要求观看广告（10306）", True
             if hint and hint not in ("success", "ok", "获取成功"):
                 msg = msg or hint
+        # 有 mp4 用 mp4，没有才用 m3u8
+        if mp4_urls:
+            return mp4_urls, "", False
+        if m3u8_urls:
+            return m3u8_urls, "", False
+        # data.code 10406 = 该集站点没有片源（noMore=True），不是我们取流失败
+        if not msg:
+            msg = "该片源站暂无可用地址，请换一部或稍后再试"
         return [], msg, ad_block
 
     def play_url(self, vid, idx, ji):
