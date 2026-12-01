@@ -113,14 +113,45 @@ class Spider(Spider):
         }
         n,p=[],[]
         for o,i in enumerate(v['vod_play_list']):
-            n.append(f"线路{o+1}({i.get('flag')})")
+            urls = i.get('urls') or []
+            if not urls:
+                continue
+            parse_urls = i.get('parse_urls') or []
+            flag = str(i.get('flag') or '')
+            u0 = str(urls[0].get('url') or '')
+            # 解析型线路（url 是 NBY-xxx 这种 token）如果解析服务不可用，
+            # 这条线路整条都放不出来，直接跳过，免得用户点了首条黑屏。
+            if parse_urls and not u0.startswith('http'):
+                if not self._line_alive(parse_urls, u0):
+                    continue
+            n.append(f"线路{len(n)+1}({flag})")
             c=[]
-            for j in i.get('urls'):
+            for j in urls:
                 d={'url':j.get('url'),'p':i.get('parse_urls'),'r':i.get('referer'),'u':i.get('ua')}
                 c.append(f"{j.get('name')}${self.e64(json.dumps(d))}")
             p.append('#'.join(c))
+        # 兜底：万一全被过滤掉，退回原始列表，别让详情页空白
+        if not n:
+            for o,i in enumerate(v['vod_play_list']):
+                urls = i.get('urls') or []
+                if not urls:
+                    continue
+                n.append(f"线路{len(n)+1}({i.get('flag')})")
+                c=[]
+                for j in urls:
+                    d={'url':j.get('url'),'p':i.get('parse_urls'),'r':i.get('referer'),'u':i.get('ua')}
+                    c.append(f"{j.get('name')}${self.e64(json.dumps(d))}")
+                p.append('#'.join(c))
         vod.update({'vod_play_from':'$$$'.join(n),'vod_play_url':'$$$'.join(p)})
         return {'list':[vod]}
+
+    def _line_alive(self, parse_urls, token):
+        """解析型线路探活：解析接口欠费/失效时返回 False"""
+        try:
+            ok, _ = self._probe_parse(parse_urls[0], token, self.headers, timeout=6)
+            return ok
+        except Exception:
+            return False
 
     def searchContent(self, key, quick, pg="1"):
         files = {
@@ -134,17 +165,45 @@ class Spider(Spider):
     def playerContent(self, flag, id, vipFlags):
         ids=json.loads(self.d64(id))
         url=ids['url']
-        if isinstance(ids['p'],list) and len(ids['p']):
-            url=[]
-            for i,x in enumerate(ids['p']):
-                up={'url':ids['url'],'p':x,'r':ids['r'],'u':ids['u']}
-                url.extend([f"解析{i+1}",f"{self.getProxyUrl()}&data={self.e64(json.dumps(up))}"])
         h={}
         if ids.get('r'):
             h['Referer'] = ids['r']
         if ids.get('u'):
             h['User-Agent'] = ids['u']
-        return  {'parse': 0, 'url': url, 'header': h}
+
+        # 直链线路（lz / ff 等）：直接返回，不经过解析接口
+        if not (isinstance(ids['p'],list) and len(ids['p'])):
+            return {'parse': 0, 'url': url, 'header': h}
+
+        # 需要解析的线路（如 nby）：先本地探一次解析接口。
+        # 源站的解析服务会整片挂掉（例如「账户已欠费」），
+        # 这种线路返回解析地址只会让电视端黑屏，所以探不通就明确报错，
+        # 让壳/用户切到后面的直链线路。
+        ok, real = self._probe_parse(ids['p'][0], url, h)
+        if ok and real:
+            return {'parse': 0, 'url': real, 'header': h}
+        return {'parse': 1, 'url': '', 'msg': '该线路解析服务不可用（%s），请切换其它线路' % (real or '无响应')}
+
+    def _probe_parse(self, api, token, header, timeout=8):
+        """试探解析接口。返回 (是否可用, 真实地址或错误原因)"""
+        try:
+            rsp = requests.get(api + token, headers=header or self.headers, timeout=timeout)
+        except Exception as e:
+            return False, '网络异常: %s' % e
+        text = rsp.text or ''
+        try:
+            data = rsp.json()
+        except Exception:
+            return False, '返回非 JSON'
+        code = str(data.get('code') or '')
+        real = data.get('url') or ''
+        msg = str(data.get('msg') or '')
+        # 正常时 code=200 且 url 是可播放地址；欠费/失效时 code=404、url 指向推广页
+        if code not in ('200', '0', '') and '欠费' in msg:
+            return False, msg
+        if real and real.startswith('http') and '91by.top' not in real:
+            return True, real
+        return False, msg or ('code=%s' % code)
 
     def localProxy(self, param):
         data=json.loads(self.d64(param['data']))
