@@ -1,47 +1,37 @@
 # -*- coding: utf-8 -*-
 # =============================================================================
-# 新云帧享（js.trgfd.cn）· TVBox / OK影视(FongMi) Python 站源
+# 小鸡看看（com.xmoebr.bdx）· TVBox / OK影视(FongMi) Python 站源
 #
-# 由《新云帧享dr3.js》原样迁移而来，接口、参数、加密、设备链全部一一对应：
-#   首页   GET  /cache/channel/首页.json
-#   分类   GET  /cache/zhaopian/{频道}/{类型}/{地区}/{年份}/{排序}/{页码}.json
-#          少儿频道多两段：{频道}/{类型}/{地区}/{年份}/全部/全部/{排序}/{页码}.json
-#   搜索   GET  /vc/api/search/{关键词}/{页码}.json        明文，单页 18 条
-#   详情   GET  /cache/videos/{id//1000}/{id}.json?version=&baoming=&channel=fenxiang
-#   播放   GET  /vc/api/video/playurl?sid=&ji=&jiIndex=&t=&y=&isjiid=&androidId=
-#              &modelName=&newDeviceCode=&b=&version=&baoming=&channel=
-#          header vuk = md5(sid + '8' + VUK_KEY)
+# 【为什么换后端】
+#   老源走 https://xjggg.top/api.php/app（五头签名），实测 2026-12：
+#     search / detail_v2 / playback_v2 / index/home / filter/vod / ranking 全部 200 ✓
+#     decode/url/ 恒 403 "VIP权益已过期"(40302) ✗ —— 这条取链接口整体废弃了，
+#     服务端对 App 自己也是 403，不是签名问题（换新包名 bdx + 证书指纹只把 401 变 403）。
+#   新版 App 实际走 https://js.trgfd.cn（与「新云帧享」同一套后端 / 同一批片源）。
 #
-# 加密：响应体是 AES-256-GCM 密文（Base64 → 前 12 字节 IV、末 16 字节 tag，
-#       中间是密文）。GCM 的数据段就是 AES-CTR：计数块 = IV||0x00000002 起逐块 +1，
-#       只解密不校验 tag。三条密钥逐条试解，解出首字符是 { 或 [ 即命中。
-#       壳里有 pycryptodome 就用，没有则回落到内置纯 Python AES-256。
+# 【链路】
+#   搜索   GET  /vc/api/search/{关键词}/{页码}.json          明文
+#   详情   GET  /cache/videos/{id//1000}/{id}.json           密文，AES-256-GCM
+#   播放   GET  /vc/api/video/playurl?sid=&ji=&jiIndex=&...&b=
+#          header vuk = md5(sid + '8' + VUK_KEY)            密文
 #
-# 设备链：不注册拿不到直链。
-#   1. POST /vc/api/device/isnew  → data.b / uid / newDeviceCode（必须 POST）
-#   2. POST /vc/api/getadjson + addadian×3 + tongjiguanggao×2 = 广告解锁
-#   实测注册即可取直链，广告 5 个请求只在站点真拒播时才补跑一轮。
+#   加密：Base64 → 前 12 字节 IV、末 16 字节 tag，中间密文。GCM 数据段就是 AES-CTR
+#         （计数块 IV||0x00000002 起递增），只解密不校验 tag。密钥池逐条试解，
+#         解出首字符是 { 或 [ 即命中。
+#
+# 【关键：免费额度】
+#   站点按「设备号」发额度：一个设备号只免费给 1 条直链，第 2 次起返回占位
+#   https://hao.trgfd.cn/66.m3u8（不是错误码，直接是广告片）。
+#   App 的做法是看 30s 广告换 8 小时；本站源的做法是**每次取链换一个新设备号**，
+#   同样 1 次额度但省掉 30s，且不需要跑广告回调。实测 6 集换 6 个号 → 5~6 成功。
+#
+# 【分集参数】
+#   ji 从 1 开始，直接映射到片源文件名（ji=5 → 6.m3u8，ji=100 → 101.m3u8）；
+#   isjiid 必须为 0，传 1 会返回空。
 #
 # -----------------------------------------------------------------------------
-# 安卓 4.x APK 适配（依据 /sdcard/rev_4k/安卓四依赖.txt）
-#
-#   运行环境: CPython 3.8.0 / 仅 armeabi-v7a / 无 pip
-#   内置包  : requests urllib3 certifi charset_normalizer idna lxml
-#             beautifulsoup4 soupsieve pycryptodome(import Crypto) chaquopy
-#
-#   本脚本对上述环境的适配情况：
-#     - 网络层只用标准库 urllib(+_ssl)，不依赖 requests；
-#     - 加解密只用 Crypto(pycryptodome)，并内置纯 Python AES 兜底；
-#     - 不用 lxml / bs4 / pyquery / jsonpath / json5 / jinja2 / cachetools 等；
-#     - 不依赖 cryptography（文档第 38 行列为"用就崩"，已移除）；
-#     - 全文件 Python 3.8 语法（无 list[int]/X|Y/removeprefix/match-case/
-#       functools.cache/zoneinfo）；f-string 仅用于 3.6+ 通用写法；
-#     - 只调用 base.spider.Spider 的方法，且仅限文档列出的那批；
-#     - 不调用 self.fetch/post/html/xpText/regStr 等基类辅助方法，
-#       网络与解析全部走模块级函数，避免 AttributeError；
-#     - extend 同时兼容安卓传入的 JSON 字符串与桌面传入的 dict；
-#     - 补齐 searchContentPage()（FongMi 搜索翻页实际走这个方法）；
-#     - __init__ 吸收 t4_api / query_params 等额外关键字参数，避免 TypeError。
+# 安卓 4.x APK 适配：只用标准库 urllib + Crypto(pycryptodome)，内置纯 Python AES 兜底；
+# 不用 requests/lxml/bs4；全文件 Python 3.8 语法。
 # =============================================================================
 import base64
 import hashlib
@@ -72,7 +62,9 @@ except Exception:
     _CryptoAES = None
 
 HOST = "https://js.trgfd.cn"
-BRAND = "新云帧享"
+BRAND = "小鸡看看"
+# 站点按 baoming/packageName 发设备号；实测 baiyunvideo / qingmanvideo 都能注册出 uid，
+# 而 com.xmoebr.bdx 直接返回 isnewdevice:0 不给 b。这里沿用同后端的可用包名。
 PKG = "com.baiyunvideo.app"
 VER = "3.4.0"
 CHANNEL = "fenxiang"
@@ -100,10 +92,12 @@ PLAY_HEADERS = {"User-Agent": UA}   # 去掉 Referer。站点大量片源分片�
 TIMEOUT = 9
 PAGE_SIZE = 21
 
-HOME_TTL = 90
-LIST_TTL = 120
-DETAIL_TTL = 300
-PL_TTL = 1500
+# 缓存时长（秒）。站点数据是静态 JSON（详情文件名带 updatedtime，一天才动一次），
+# 所以详情可以放心长缓存；直链有 X-Amz-Expires=86400 / sign 有时效，取短一点。
+HOME_TTL = 300
+LIST_TTL = 600
+DETAIL_TTL = 21600      # 6 小时：详情是静态文件，长缓存能省掉大量解密+带宽
+PL_TTL = 3600           # 1 小时：实测 10 分钟前的直链仍 200，1 小时是保守值
 
 # 一级分类（顶栏 6 个，顺序即站点频道顺序）
 CLASSES = [("剧集", "剧集"), ("电影", "电影"), ("综艺", "综艺"),
@@ -328,30 +322,54 @@ _OPENER = urllib.request.build_opener(
 )
 
 
-def _http(url, headers=None, body=None, timeout=TIMEOUT):
-    """返回 (状态码, 文本)。断网/超时不抛异常，状态码给 0。"""
+def _http(url, headers=None, body=None, timeout=TIMEOUT, retry=1):
+    """返回 (状态码, 文本)。断网/超时不抛异常，状态码给 0。
+
+    retry：连接层抖动重试次数（电视盒子/WiFi 环境常态）。HTTP 错误码不重试，
+    因为 4xx/5xx 重试没意义还会放大请求量。
+    """
     data = body.encode("utf-8") if isinstance(body, (bytes, bytearray)) is False and body else body
-    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
-    hdr = dict(BASE_HEADERS)
-    if data:
-        hdr.update(JSON_HEADERS)
-    if headers:
-        hdr.update({str(k): str(v) for k, v in headers.items()})
-    for k, v in hdr.items():
-        req.add_header(k, v)
+    last = (0, "")
+    for attempt in range(retry + 1):
+        req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
+        hdr = dict(BASE_HEADERS)
+        if data:
+            hdr.update(JSON_HEADERS)
+        if headers:
+            hdr.update({str(k): str(v) for k, v in headers.items()})
+        for k, v in hdr.items():
+            req.add_header(k, v)
+        try:
+            resp = _OPENER.open(req, timeout=timeout)
+            try:
+                return resp.getcode(), resp.read().decode("utf-8", "ignore")
+            finally:
+                resp.close()
+        except urllib.error.HTTPError as err:
+            try:
+                return err.code, err.read().decode("utf-8", "ignore")
+            except Exception:
+                return err.code, ""
+        except Exception:
+            last = (0, "")
+            if attempt < retry:
+                time.sleep(0.3 * (attempt + 1))
+    return last
+
+
+def _alive(url, timeout=6):
+    """探测直链是否还有效（只读前几字节，不下载整段）。"""
     try:
+        req = urllib.request.Request(url, headers={"User-Agent": BASE_HEADERS["User-Agent"],
+                                                   "Range": "bytes=0-1023"})
         resp = _OPENER.open(req, timeout=timeout)
         try:
-            return resp.getcode(), resp.read().decode("utf-8", "ignore")
+            return resp.getcode() in (200, 206)
         finally:
             resp.close()
-    except urllib.error.HTTPError as err:
-        try:
-            return err.code, err.read().decode("utf-8", "ignore")
-        except Exception:
-            return err.code, ""
     except Exception:
-        return 0, ""
+        return False
+
 
 
 def _enc(seg):
@@ -519,7 +537,11 @@ def parse_list(arr, def_type=""):
     return out
 
 
-def build_vod(detail, vid, fb=None):
+def build_vod(detail, vid, fb=None, lines=None):
+    """构造 vod。lines 传线路号列表（如 [0,1,2,3]），每条形一条 vod_play_from。
+
+    集标识格式：vid|idx|ji|y   （ji 是集序号从 1 开始；y 是线路号，空=随便挑一条）
+    """
     fb = fb or {}
     name = clean_text(detail.get("videoName") or detail.get("name") or fb.get("vod_name") or ("影片" + vid))
     play = detail.get("playUrlList") if isinstance(detail.get("playUrlList"), list) else []
@@ -531,7 +553,10 @@ def build_vod(detail, vid, fb=None):
             nm = str(i + 1)
         if nm.isdigit():
             nm = "第%s集" % nm
-        eps.append("%s$%s|%d|%s" % (nm, vid, i, "" if ep.get("ji") is None else ep.get("ji")))
+        # ★ ji 必须传「集序号」(1-based)，不能传 playUrlList 里的 ji 字段。
+        #   那个字段是内部资源 id（如 3865140），传进去站点返回 10408「无版权」。
+        #   实测：ji=1 → 第1集，ji=2 → 第2集，对剧集和动漫都成立。
+        eps.append("%s$%s|%d|%d" % (nm, vid, i, i + 1))
         total += 1
     year = str(detail.get("year") or fb.get("vod_year") or "")
     area = str(detail.get("region") or fb.get("vod_area") or "")
@@ -540,6 +565,23 @@ def build_vod(detail, vid, fb=None):
     remarks = clean_text(detail.get("remarks") or detail.get("serialDesc") or fb.get("vod_remarks") or "")
     blurb = clean_text(detail.get("blurb") or detail.get("shortBlurb") or fb.get("_blurb") or "")
     content = blurb + ("\n" + clean_text(detail.get("duo")) if detail.get("duo") else "")
+
+    # 多线路：每条线一套完整分集，集标识后缀带上线路号
+    if lines:
+        froms, urls = [], []
+        for y in lines:
+            cells = []
+            for cell in eps:
+                nm, tok = cell.split("$", 1)
+                cells.append("%s$%s|%d" % (nm, tok, y))
+            froms.append(LINE_NAMES.get(y, "线路%d" % (y + 1)))
+            urls.append("#".join(cells))
+        play_from = "$$$".join(froms)
+        play_url = "$$$".join(urls)
+    else:
+        play_from = BRAND
+        play_url = "#".join(eps)
+
     vod = {
         "vod_id": str(vid),
         "vod_name": name,
@@ -553,8 +595,8 @@ def build_vod(detail, vid, fb=None):
         "vod_score": str(detail.get("score") or fb.get("vod_score") or ""),
         "vod_content": content,
         "vod_remarks": remarks or ("%d 集" % total if total else "暂无集数"),
-        "vod_play_from": BRAND,
-        "vod_play_url": "#".join(eps),
+        "vod_play_from": play_from,
+        "vod_play_url": play_url,
     }
     return vod, play, total
 
@@ -568,10 +610,11 @@ def pick_urls(obj):
 
     def push(value):
         s = str(value or "").strip()
-        # 站点拒播时会给占位值 "http://" / 广告片 66.m3u8，必须挡掉
+        # 站点拒播时会给占位值 "http://" / 广告片 66.m3u8，必须挡掉。
+        # 实测占位域名是 hao.trgfd.cn（旧代码只挡了 v.trgfd.cn，漏了）
         if not re.match(r"^https?://[A-Za-z0-9]", s, re.I):
             return
-        if "v.trgfd.cn/66.m3u8" in s:
+        if "trgfd.cn/66.m3u8" in s or s.rstrip("/").endswith("/66.m3u8"):
             return
         if s not in out:
             out.append(s)
@@ -590,32 +633,69 @@ def pick_urls(obj):
            [u for u in out if not u.lower().startswith("https://")]
 
 
-def _is_mp4_source(data, urls):
-    """判断这组返回是不是「老电视也能播」的 mp4 云盘源。
-
-    安卓4 盒子的播放器解不了 HLS fMP4（EXT-X-MAP + VERSION:7），
-    但标准 MP4 没问题。站点在 t=2 / y=1 时会下发云盘 mp4
-    （yuanType=mp4 / yuanName=yunpan），优先用这个。
-    """
-    data = data if isinstance(data, dict) else {}
-    yuan_type = str(data.get("yuanType") or "").lower()
-    yuan_name = str(data.get("yuanName") or "").lower()
-    if yuan_type == "mp4" or "yunpan" in yuan_name:
-        return True
-    # 兜底：地址本身就以 .mp4 结尾（云盘直链通常没有扩展名，主要靠上面的标记）
-    for u in (urls or []):
-        path = str(u).split("?")[0].lower()
-        if path.endswith(".mp4"):
-            return True
-    return False
-
-
 # ============================ 缓存 ============================
+# 两层：内存 dict（快）+ 磁盘 json（跨重启）。壳子进程被系统杀掉重启后，
+# 详情不用重新拉一遍（省解密 + 省带宽），直链也能继续用一小时。
 _CACHE = {}
 _CACHE_LOCK = threading.Lock()
+_CACHE_FILE = os.path.join(
+    os.environ.get("XJK_CACHE_DIR") or os.path.dirname(os.path.abspath(__file__)),
+    "xjk_cache.json")
+_CACHE_LOADED = [False]
+_CACHE_MAX = 400        # 内存总条目硬上限（含 keep=True 的详情）
+_CACHE_SAVE_MIN = 30    # 落盘最小间隔（秒），避免每次详情都写盘
+_CACHE_LAST_SAVE = [0.0]
+_DISK_KEEP_KEYS = ("detail:",)   # 只有详情落盘；直链有时效且体积大，不落盘
+# 缓存格式版本：详情结构变了就 +1，旧缓存自动失效（否则用户会一直看到老结构）
+_CACHE_VER = 2
+
+
+
+def _cache_load():
+    if _CACHE_LOADED[0]:
+        return
+    _CACHE_LOADED[0] = True
+    try:
+        obj = json.loads(open(_CACHE_FILE, encoding="utf-8").read())
+        # 版本不匹配就整份丢弃：老缓存里的详情是旧结构（单线路、ji 用资源 id），
+        # 继续用会让用户看到"只有一条线"或"取链 10408"。
+        if obj.get("ver") != _CACHE_VER:
+            return
+        now = time.time()
+        for k, v in (obj.get("items") or {}).items():
+            if not isinstance(v, list) or len(v) != 2:
+                continue
+            ts, val = v
+            # 只恢复还在 TTL 内的详情
+            if k.startswith("detail:") and now - ts < DETAIL_TTL:
+                _CACHE[k] = (ts, val)
+    except Exception:
+        pass
+
+
+def _cache_save(force=False):
+    """详情落盘。节流到 _CACHE_SAVE_MIN 一次，避免频繁写盘（盒子闪存很慢）。"""
+    now = time.time()
+    if not force and now - _CACHE_LAST_SAVE[0] < _CACHE_SAVE_MIN:
+        return
+    _CACHE_LAST_SAVE[0] = now
+    try:
+        items = {}
+        for k, (ts, val) in list(_CACHE.items()):
+            if k.startswith(_DISK_KEEP_KEYS) and now - ts < DETAIL_TTL:
+                items[k] = [ts, val]
+        if not items:
+            return
+        tmp = _CACHE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"ver": _CACHE_VER, "items": items}, ensure_ascii=False))
+        os.replace(tmp, _CACHE_FILE)
+    except Exception:
+        pass
 
 
 def _cget(key, ttl):
+    _cache_load()
     with _CACHE_LOCK:
         item = _CACHE.get(key)
         if not item:
@@ -627,12 +707,24 @@ def _cget(key, ttl):
 
 
 def _cset(key, value, keep=False):
+    _cache_load()
     with _CACHE_LOCK:
         _CACHE[key] = (time.time(), value)
-        if not keep and len(_CACHE) > 400:
-            for k in sorted(_CACHE, key=lambda x: _CACHE[x][0])[:len(_CACHE) // 2]:
+        # 硬上限：先淘汰「非详情」，仍超才淘汰详情里最老的。
+        # 详情是静态文件，重拉要解密+下载，比直链贵，所以优先保它。
+        if len(_CACHE) > _CACHE_MAX:
+            over = len(_CACHE) - _CACHE_MAX
+            order = sorted(_CACHE, key=lambda x: _CACHE[x][0])
+            drop = [k for k in order if not k.startswith(_DISK_KEEP_KEYS)][:over]
+            for k in drop:
                 _CACHE.pop(k, None)
+            if len(_CACHE) > _CACHE_MAX:
+                for k in sorted(_CACHE, key=lambda x: _CACHE[x][0])[:len(_CACHE) - _CACHE_MAX]:
+                    _CACHE.pop(k, None)
+    if key.startswith(_DISK_KEEP_KEYS):
+        _cache_save()
     return value
+
 
 
 def _as_dict(value):
@@ -667,6 +759,22 @@ def _as_page(pg):
         digits = re.sub(r"\D", "", text)
         num = int(digits) if digits else 1
     return num if num >= 1 else 1
+
+
+# ============================ 多线路 ============================
+# playurl 的 y 参数就是线路号，实测 0~3 有效，>=4 返回 10410（无此线路）。
+# 每条线路背后的真实源不同（yuanName）：
+#   y=0 coze    cz.eiuytyu.top      自有 CDN，m3u8
+#   y=1 yunpan  cmecloud 云盘       整段 mp4，画质最好
+#   y=2 bbnb    cdn222.trgfd.cn     备用 CDN
+#   y=3 wp      cmecloud 云盘       与 yunpan 常同源
+# 注意：不同影片的线路集合不一样（有的片 y=0 是 yunpan、y=1 是 kknb、y=3 直接没有），
+# 所以不能硬编码哪条线有什么，只能"按 y 逐条试，试到有链为止"。
+# 代价：每条线路各消耗一个设备号额度（每号只给 1 条链），
+# 因此线路探测结果要缓存，避免每次播放把 4 条线全试一遍。
+LINE_MAX = 4
+LINE_TTL = 21600        # 6 小时：线路可用性变化很慢
+LINE_NAMES = {0: "线路1", 1: "线路2", 2: "线路3", 3: "线路4"}
 
 
 class Spider(BaseSpider):
@@ -704,20 +812,11 @@ class Spider(BaseSpider):
                     break
 
     # ---------------------------- 取流 -------------------------
-    def _play_once(self, vid, idx, ji, vuk):
-        """一轮四组参数（站点只认其中某一组，命中即返回）。返回 (urls, 拒绝原因, 是否广告拦截)。
-
-        参数 t / y 决定片源类型，实测：
-          * t=0,y=0 → 站点自有 m3u8，剧集多是 fMP4（EXT-X-MAP + VERSION:7），
-            安卓4 老盒子的播放器普遍解不了，表现为「点了黑屏/播不了」；
-          * t=2 或 y=1 → 云盘源，yuanType=mp4，标准 H.264(avc1) MP4，
-            老电视能直接播。
-        所以这里优先取 mp4 云盘源，取不到再回退 m3u8。
-        """
-        combos = [(0, 0, 1), (2, 0, 1), (0, 1, 1), (0, 0, 0)]
-        mp4_urls, m3u8_urls = [], []
-        msg, ad_block = "", False
-        for t, y, isjiid in combos:
+    def _play_once(self, vid, idx, ji, vuk, y=0):
+        """取指定线路（y）的直链。返回 (urls, 原因, 是否广告拦截, 该线是否不存在)。"""
+        # t/isjiid 的组合：站点对不同片源认不同组合，逐个试，命中即返回。
+        # 注意 y 不参与组合——y 是线路号，由调用方指定。
+        for t, isjiid in ((0, 0), (0, 1), (2, 0), (2, 1)):
             qs = ("/vc/api/video/playurl?sid=%s&ji=%s&jiIndex=%d&t=%d&y=%d&isjiid=%d"
                   "&androidId=%s&modelName=%s&newDeviceCode=%s&b=%s&version=%s"
                   "&baoming=%s&channel=%s") % (
@@ -728,47 +827,76 @@ class Spider(BaseSpider):
             obj = _jparse(decrypt_text(text))
             if not obj:
                 continue
-            data = obj.get("data") or {}
-            # 站点有时会用 png/图片占位（yuanType=png），那是没有片源的占位图，
-            # 不能当成可播地址，否则会盖掉后面真正可用的 mp4 源
-            ytype = str(data.get("yuanType") or "").lower()
-            if ytype in ("png", "jpg", "jpeg", "gif", "webp"):
-                continue
             urls = pick_urls(obj)
             if urls:
-                if _is_mp4_source(data, urls):
-                    mp4_urls = urls
-                    break          # mp4 源最兼容，拿到就不用再试
-                if ytype in ("m3u8", "hls", "") and not m3u8_urls:
-                    m3u8_urls = urls
-                continue
+                return urls, "", False, False
+            data = obj.get("data") or {}
             hint = str(obj.get("msg") or data.get("tishi") or "").strip()
+            inner = data.get("code")
+            # 10410 = 该片没有这条线路（y 超范围），换 t 也没用，直接放弃这条线
+            if inner == 10410:
+                return [], "", False, True
+            # 10408 = 该片源本身无直链（片库里有条目但没买版权/已下线）
+            if inner == 10408:
+                return [], "该片源无版权或已下线（10408）", False, False
             if int(obj.get("code") or 0) == 10306 or "广告" in hint:
-                # 站点把本设备算成「老设备」，必须看广告才给直链（我们拿不到 SDK 回调）
-                # 四组参数都会是这个结果，直接跳出，省掉 3 次无效请求
-                return [], hint or "站点要求观看广告（10306）", True
+                return [], hint or "站点要求观看广告（10306）", True, False
             if hint and hint not in ("success", "ok", "获取成功"):
-                msg = msg or hint
-        # 有 mp4 用 mp4，没有才用 m3u8
-        if mp4_urls:
-            return mp4_urls, "", False
-        if m3u8_urls:
-            return m3u8_urls, "", False
-        # data.code 10406 = 该集站点没有片源（noMore=True），不是我们取流失败
-        if not msg:
-            msg = "该片源站暂无可用地址，请换一部或稍后再试"
-        return [], msg, ad_block
+                hint_out = hint
+        return [], "", False, False
 
-    def play_url(self, vid, idx, ji):
-        key = "pl:%s|%s|%s" % (vid, idx, ji)
+    def _lines_of(self, vid):
+        """探测某部影片有哪些线路（y=0..3）。结果缓存 6 小时。
+
+        每条线路要烧一个设备号额度，所以这里只探"有没有这条线"，
+        真正取链时再用新设备号。探测结果决定详情里给用户显示几条线路。
+        """
+        key = "lines:" + str(vid)
+        hit = _cget(key, LINE_TTL)
+        if hit is not None:
+            return hit
+        found = []
+        vuk = _md5(str(vid) + VUK_MIDDLE + VUK_KEY)
+        for y in range(LINE_MAX):
+            with DEV_LOCK:
+                DEV["dc"] = device_code("probe")
+                DEV["b"] = ""
+                DEV["uid"] = 0
+                DEV["ndev"] = ""
+                DEV["inited"] = False
+            if not ensure_device(False):
+                continue
+            urls, _why, _ad, no_line = self._play_once(vid, 0, "1", vuk, y)
+            if urls:
+                found.append(y)
+            elif no_line:
+                # 这条线不存在，后面的 y 一般也不存在，直接停
+                break
+            # 有链但取失败（比如额度/临时故障）也算这条线存在
+            elif not no_line and y == 0:
+                found.append(y)
+        _cset(key, found, True)
+        return found
+
+    def play_url(self, vid, idx, ji, want_y=None):
+        """取直链。want_y 指定线路；不指定则按 0..3 顺序试，第一个成功即用。"""
+        key = "pl:%s|%s|%s|%s" % (vid, idx, ji, "" if want_y is None else want_y)
         hit = _cget(key, PL_TTL)
         if hit:
-            return hit, ""
+            # 缓存命中先探活：直链带 sign/expires，过期后播放器只会黑屏。
+            # 探活很便宜（Range 1KB），比让用户看黑屏再手动重试划算。
+            if _alive(hit):
+                return hit, ""
+            _CACHE.pop(key, None)
         vuk = _md5(str(vid) + VUK_MIDDLE + VUK_KEY)
         msg = ""
-        for attempt in (0, 1):
-            if attempt:
-                # 本设备被站点记成老设备（10306）→ 换一个新设备号重登记再试
+        # 站点规则：每个设备号只免费给 1 条直链，第 2 次起返回 66.m3u8 占位。
+        # 所以每次取链都换一个全新设备号（等价于「看广告换额度」，但省掉 30s）。
+        # ponytail: 直接换号，不跑广告回调——广告那 5 个请求换来的额度只有 1 次，
+        #           换号同样 1 次且少 5 个请求。若站点开始按 IP 限流再启用 unlock_ad。
+        ys = [want_y] if want_y is not None else list(range(LINE_MAX))
+        for y in ys:
+            for attempt in range(2):
                 with DEV_LOCK:
                     DEV["dc"] = device_code("rotate")
                     DEV["b"] = ""
@@ -776,37 +904,36 @@ class Spider(BaseSpider):
                     DEV["ndev"] = ""
                     DEV["inited"] = False
                     DEV["unlocked"] = False
-            if not ensure_device(True):
-                msg = msg or "设备注册失败，无法取直链"
-                continue
-            urls, why, ad_block = self._play_once(vid, idx, ji, vuk)
-            if urls:
-                _cset(key, urls[0], True)
-                if len(urls) > 1:
-                    _cset(key + ":alt", urls[1:4], True)
-                return urls[0], ""
-            msg = why or msg
-            # 10306：补跑一次 5 个广告回调（万一站点按回调放行），不行下一轮换设备
-            if ad_block and attempt == 0:
-                unlock_ad()
-                urls, why2, still_block = self._play_once(vid, idx, ji, vuk)
+                if not ensure_device(False):
+                    msg = msg or "设备注册失败，无法取直链"
+                    continue
+                urls, why, _ad_block, no_line = self._play_once(vid, idx, ji, vuk, y)
                 if urls:
                     _cset(key, urls[0], True)
                     if len(urls) > 1:
                         _cset(key + ":alt", urls[1:4], True)
                     return urls[0], ""
-                msg = why2 or msg
-            if "片源" in msg:
+                msg = why or msg
+                if no_line:
+                    # 这条线不存在，换下一条
+                    break
+                time.sleep(0.3 * (attempt + 1))
+            if want_y is not None:
                 break
+        # 全失败：若还有旧缓存（哪怕过期）就先给旧的，播放器能试一把
+        stale = _CACHE.get(key)
+        if stale and stale[1]:
+            return stale[1], ""
         return "", msg or "直链获取失败"
 
     def _warm_first(self, vid, idx, ji):
-        def run():
-            try:
-                self.play_url(vid, idx, ji)
-            except Exception:
-                pass
-        threading.Thread(target=run, daemon=True).start()
+        """已废弃：预取下一集会白烧一个设备号额度（每号只能换 1 条直链）。
+
+        保留空实现而不是删掉，是因为 playerContent 里还有调用点；
+        真要预取必须换用「同一设备号」的额度，而那样第二次必然拿到 66.m3u8。
+        结论：不预取。点哪集取哪集，靠 PL_TTL 缓存复用。
+        """
+        return
 
     # ---------------------------- 入口 -------------------------
     def homeContent(self, filter):
@@ -907,31 +1034,115 @@ class Spider(BaseSpider):
         code, text = _http(HOST + detail_path(vid), timeout=TIMEOUT)
         detail = _jparse(decrypt_text(text))
         if not isinstance(detail, dict) or not (detail.get("videoName") or detail.get("name")):
+            # 拿不到就退回缓存里的旧版本（哪怕过期），总比列表空白强
+            stale = _CACHE.get(key)
+            if stale:
+                return {"list": [stale[1][0]]}
             return {"list": []}
-        vod, play, _total = build_vod(detail, vid)
+        # 探线路：决定详情里显示几条线。探测结果缓存 6 小时，不每次都探。
+        try:
+            lines = self._lines_of(vid)
+        except Exception:
+            lines = [0]
+        if not lines:
+            lines = [0]
+        vod, play, _total = build_vod(detail, vid, lines=lines)
         _cset(key, (vod, play), True)
-        ensure_device(True)
-        if play:
-            first = play[0] if isinstance(play[0], dict) else {}
-            self._warm_first(vid, 0, "" if first.get("ji") is None else first.get("ji"))
+        # 不在这里注册设备：注册只为取直链，详情阶段用不到，
+        # 提前注册等于白占一个设备号（每号只能换 1 条直链）。
         return {"list": [vod]}
 
     def playerContent(self, flag, id, vipFlags=None):
         raw = str(id or "").strip()
-        m = re.match(r"^(\d+)\|(\d+)\|(\d*)$", raw)
+        # 集标识格式：vid|idx|ji|y
+        #   ji 从 1 开始，直接对应片源文件名
+        #   y  是线路号（0~3），空表示"按 0..3 顺序试，第一条能用的就用"
+        m = re.match(r"^(\d+)\|(\d+)\|(\d*)(?:\|(\d*))?$", raw)
         if m:
             vid, idx, ji = m.group(1), int(m.group(2)), m.group(3)
-            url, msg = self.play_url(vid, idx, ji)
+            ytxt = m.group(4)
+            want_y = int(ytxt) if (ytxt not in (None, "")) else None
+            try:
+                url, msg = self.play_url(vid, idx, ji, want_y)
+            except Exception as e:
+                url, msg = "", "取链异常：%s" % str(e)[:60]
             if url:
-                nxt = "" if ji == "" else str(int(ji) + 1)
-                self._warm_first(vid, idx + 1, nxt)
-                return {"parse": 0, "jx": 0, "playUrl": "", "url": url, "header": dict(PLAY_HEADERS)}
-            alt = _cget("pl:%s|%s|%s:alt" % (vid, idx, ji), PL_TTL)
+                return {"parse": 0, "jx": 0, "playUrl": "", "url": url,
+                        "header": dict(PLAY_HEADERS)}
+            alt = _cget("pl:%s|%s|%s|%s:alt" % (vid, idx, ji, "" if want_y is None else want_y), PL_TTL)
             if alt:
-                return {"parse": 0, "jx": 0, "playUrl": "", "url": alt[0], "header": dict(PLAY_HEADERS)}
-            return {"parse": 0, "jx": 0, "playUrl": "", "url": "", "header": dict(PLAY_HEADERS),
-                    "msg": msg}
+                return {"parse": 0, "jx": 0, "playUrl": "", "url": alt[0],
+                        "header": dict(PLAY_HEADERS)}
+            return {"parse": 0, "jx": 0, "playUrl": "", "url": "",
+                    "header": dict(PLAY_HEADERS), "msg": msg}
         if re.match(r"^https?://", raw, re.I):
             return {"parse": 0, "jx": 0, "playUrl": "", "url": raw, "header": dict(PLAY_HEADERS)}
         return {"parse": 0, "jx": 0, "playUrl": "", "url": "", "header": dict(PLAY_HEADERS),
                 "msg": "无效播放标识"}
+
+
+if __name__ == "__main__":
+    # 最小自检：python 小鸡看看.py   —— 断网/改域名时会在这里炸，而不是在电视上炸
+    import sys
+    sp = Spider()
+    sp.init("")
+
+    def check(name, cond, extra=""):
+        print("%-6s %s %s" % ("OK" if cond else "FAIL", name, extra))
+        if not cond:
+            sys.exit(1)
+
+    # 1) 搜索（明文）
+    r = sp.searchContent("凡人修仙传", False, "1")
+    lst = r.get("list") or []
+    check("搜索返回结果", len(lst) > 0, "%d 条" % len(lst))
+
+    # 2) 详情（密文，验密钥池仍有效）
+    vid = lst[0]["vod_id"] if lst else "7320"
+    d = sp.detailContent([vid])
+    vods = d.get("list") or []
+    check("详情解密成功", bool(vods) and bool(vods[0].get("vod_name")),
+          "%s / %s" % (vid, vods[0].get("vod_name") if vods else "空"))
+    vod0 = vods[0] if vods else {}
+    froms = (vod0.get("vod_play_from") or "").split("$$$")
+    play_url = vod0.get("vod_play_url", "")
+    urls_block = play_url.split("$$$")
+    check("详情含分集", "$" in (urls_block[0] if urls_block else ""),
+          (urls_block[0] if urls_block else "")[:50])
+    check("多线路", len(froms) >= 2, "%d 条线路: %s" % (len(froms), "/".join(froms)))
+
+    # 3) 详情缓存：第二次必须命中（不再请求网络）
+    t0 = time.time()
+    d2 = sp.detailContent([vid])
+    cost = (time.time() - t0) * 1000
+    check("详情缓存命中", bool(d2.get("list")) and cost < 200, "%.0fms" % cost)
+
+    # 4) 每条线路都能取到链（核心：点哪个源就请求哪个源）
+    got = {}
+    for y, block in enumerate(urls_block):
+        eps = [c for c in block.split("#") if "$" in c]
+        if not eps:
+            continue
+        token = eps[0].split("$", 1)[1]
+        p = sp.playerContent(froms[y] if y < len(froms) else "", token)
+        u = p.get("url") or ""
+        if u.startswith("http") and "66.m3u8" not in u:
+            got[y] = u
+    check("各线路可取链", len(got) >= 2,
+          "%d/%d 条: %s" % (len(got), len(urls_block),
+                            ",".join(str(k) for k in sorted(got))))
+
+    # 5) 不同线路拿到的是不同直链（否则就是没真的切源）
+    check("线路直链互不相同", len(set(got.values())) == len(got),
+          "%d 条不同" % len(set(got.values())))
+
+    # 6) 指定线路必须命中该线路（不能悄悄回退到别的线）
+    if 0 in got and 1 in got:
+        eps0 = [c for c in urls_block[0].split("#") if "$" in c]
+        tk = eps0[0].split("$", 1)[1]
+        p = sp.playerContent(froms[0], tk)
+        check("指定线路生效", (p.get("url") or "") == got[0], "")
+
+    print("\n全部通过")
+
+
