@@ -1,8 +1,39 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""
+官解（腾讯/爱奇艺/芒果/优酷 四平台聚合）
+- 采集：腾讯走 TW 官采（多 host 并发竞速，哪个快用哪个）；爱奇艺/芒果/优酷走官方 API
+- 播放：洛雪线路(lxyy竞速) → fy4k → 4K直解(txnp) → 原始直链
+- 适配：安卓 4.x APK（Python 3.8 + requests + pycryptodome 烧进 APK）
+"""
 import re
 import time
 import json
+import threading
 import requests
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
+
+try:
+    import urllib3
+    urllib3.disable_warnings()  # lxyy/txnp 均 verify=False，静默 InsecureRequestWarning
+except Exception:
+    pass
+
+# 本机 IPv6 路由不可达，而 lxyy/txnp 是双栈域名——
+# 解析到 IPv6 记录时请求必挂（ConnectionError 秒失败）。
+# 强制 getaddrinfo 只返回 IPv4，堵死这条死路。
+try:
+    import socket as _socket
+    _orig_getaddrinfo = _socket.getaddrinfo
+
+    def _ipv4_only_getaddrinfo(host, *args, **kwargs):
+        res = _orig_getaddrinfo(host, *args, **kwargs)
+        v4 = [r for r in res if r[0] != _socket.AF_INET6]
+        return v4 or res
+
+    _socket.getaddrinfo = _ipv4_only_getaddrinfo
+except Exception:
+    pass
 
 try:
     from base.spider import Spider as BaseSpider
@@ -20,53 +51,270 @@ MOBILE_UA = ("Mozilla/5.0 (Linux; Android 13; V2049A Build/TP1A.220624.014; wv) 
              "AppleWebKit/537.36 (KHTML, like Gecko) "
              "Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36")
 
+TXNP_ORIGIN = "https://art.txnp.cn"
+TXNP_CACHE = {}  # page_url -> (ts, m3u8)
+
+# 通用 TTL 缓存：首页/分类/详情/搜索 5 分钟不重载
+_API_CACHE = {}
+_API_CACHE_TTL = 5 * 60
+
+
+def _cache_get(key):
+    hit = _API_CACHE.get(key)
+    if hit and time.time() - hit[0] < _API_CACHE_TTL:
+        return hit[1]
+    return None
+
+
+def _cache_set(key, val):
+    _API_CACHE[key] = (time.time(), val)
+
+
+# ============================================================
+# txnp（洛雪解析）直解：页面提取会话 → RSA-OAEP(SHA-1) 包 AES-256-GCM 密钥 → AES-GCM 加密参数
+# ============================================================
+def _txnp_unescape(s):
+    try:
+        return json.loads('"' + s + '"')
+    except Exception:
+        return s
+
+
+def _txnp_extract(html):
+    def g(pat):
+        m = re.search(pat, html)
+        return m.group(1) if m else ""
+    return {
+        "session": g(r'window\.playerSessionToken = "([0-9a-f]+)"'),
+        "ts": g(r'window\.playerApiTs = (\d+)'),
+        "sign": g(r'window\.playerApiSign = "([0-9a-f]+)"'),
+        "pem": _txnp_unescape(g(r'window\.playerRsaPub = "([\s\S]*?)"')),
+    }
+
+
+def _txnp_parse(session, video_url, main_url, page, route=None):
+    import os, base64
+    try:
+        from Crypto.PublicKey import RSA
+        from Crypto.Cipher import PKCS1_OAEP, AES
+        from Crypto.Hash import SHA1
+    except ImportError:
+        return ""
+
+    nonce = os.urandom(16).hex()
+    params = {
+        "url": video_url, "player_session": page["session"], "request_nonce": nonce,
+        "_ts": int(page["ts"]), "_sign": page["sign"],
+        "referrer": "", "referrer_state": "missing", "in_iframe": "0",
+        "parent_origin": "", "ancestor_origin": "", "entrance": main_url,
+    }
+    if route:
+        params["route"] = route
+    payload_str = json.dumps(params, separators=(",", ":"))
+
+    aes_key = os.urandom(32)
+    iv = os.urandom(12)
+    rsa_key = RSA.import_key(page["pem"])
+    ekey = base64.b64encode(PKCS1_OAEP.new(rsa_key, hashAlgo=SHA1).encrypt(aes_key + iv)).decode()
+    cipher = AES.new(aes_key, AES.MODE_GCM, nonce=iv)
+    payload = base64.b64encode(cipher.encrypt(payload_str.encode()) + cipher.digest()).decode()  # ct||tag
+
+    r = session.post(
+        TXNP_ORIGIN + "/index.php?action=parse_video",
+        data={"player_session": page["session"], "request_nonce": nonce, "ekey": ekey, "payload": payload},
+        headers={"Origin": TXNP_ORIGIN, "Referer": main_url, "User-Agent": PC_UA},
+        timeout=20, verify=False)
+    text = r.text.strip()
+    if text.startswith("{"):
+        data = json.loads(text)
+    else:
+        buf = base64.b64decode(text)
+        dec = AES.new(aes_key, AES.MODE_GCM, nonce=buf[:12])
+        data = json.loads(dec.decrypt_and_verify(buf[12:-16], buf[-16:]).decode())
+    if data.get("code") == 200 and data.get("url"):
+        return data["url"]
+    return ""
+
+
+def txnp_resolve(session, page_url, route=None):
+    """平台播放页 → txnp 直解 m3u8。route=4K 走 4K 线路，否则默认线路。
+    手机网络对 HTTPS 偶发抽风，两轮重试。"""
+    if not page_url:
+        return ""
+    key = (route or "", page_url)
+    hit = TXNP_CACHE.get(key)
+    if hit and time.time() - hit[0] < 60:  # 上游直链内嵌过期时间戳，缓存 60s
+        return hit[1]
+    main_url = TXNP_ORIGIN + "/?url=" + quote(page_url, safe="")
+    for attempt in range(2):
+        try:
+            r = session.get(main_url, headers={"User-Agent": PC_UA}, timeout=20, verify=False)
+            page = _txnp_extract(r.text)
+            if page["session"] and page["pem"]:
+                break
+        except Exception:
+            pass
+        page = None
+        time.sleep(1)
+    if not page:
+        return ""
+    # 指定线路优先，失败再试其余（4K → 4K2 → 默认）
+    routes = [route] if route else [None]
+    routes += [r for r in ("4K", "4K2", None) if r not in routes]
+    for r in routes:
+        try:
+            url = _txnp_parse(session, page_url, main_url, page, r)
+        except Exception:
+            url = ""
+        if url:
+            TXNP_CACHE[key] = (time.time(), url)
+            return url
+    return ""
+
+
+# ============================================================
+# lxyy 兜底解析（txnp 限流时用）
+# ============================================================
 LXY_API = "https://jx.lxyy.club/public.php"
 LXY_CALLER = "https://4k.pianku.online/"
 LXY_BROWSER = "0123456789abcdef0123456789abcdef"
-
 LXY_CODES = {"tx": "qq", "iq": "qiyi", "mg": "mgtv", "yk": "youku"}
-MAX_IFACE_LINES = 99
+_LXYY_LAST_ERR = ""  # 最近一次 lxyy 失败原因（排查用）
+
+# 手动追加线路模板（加线路时复制一行改字段，线路排在洛雪后面）
+# type: lxyy  = JSON 接口直解（iface=接口id，留空=默认线路）
+#       direct = 原始直链（id 即 m3u8/mp4 地址，parse=0 直出）
+#       resolve = GET 接口直解（url=接口地址，{url} 占位目标播放页）
+MANUAL_LINES = [
+    {"name": "xb4k", "type": "resolve", "key": "xb4k",
+     "url": "https://api.52xiaobai.cn/api/parse.php?token=0feaf3cb89a8ca4d9a88807a5954e4d7&url={url}"},
+    {"name": "fy4k", "type": "resolve", "key": "fy4k",
+     "url": "https://jx4k.fuyingapi.top/api/?key=b142268618539d78bf299b65273cb043&url={url}"},
+    {"name": "奇点1080", "type": "resolve", "key": "奇点1080",
+     "url": "http://149.88.80.254/api/resolve.php?url={url}"},
+    # {"name": "示例线路", "type": "lxyy", "key": "自定义key", "iface": ""},
+    # {"name": "示例直链", "type": "direct", "key": "自定义key"},
+]
+
+
+def _is_real_media(url):
+    """洛雪接口会混着返回「网页播放器地址」（svip.qlplayer.cyou/?url=…），
+    这类地址当直链播必失败——HEAD 校验 Content-Type，只认真媒体。
+    HEAD 异常（手机网络抽风）时保守放行：宁可错放真链，不可误杀好链。"""
+    if not url:
+        return False
+    if ".m3u8" in url or ".mp4" in url:
+        return True
+    try:
+        r = requests.head(url, headers={"User-Agent": PC_UA},
+                         timeout=10, verify=False, allow_redirects=True)
+        ct = (r.headers.get("Content-Type") or "").lower()
+        return ("mpegurl" in ct) or ("video/" in ct)
+    except Exception:
+        return True  # HEAD 失败不判死：可能是网络抽风，真链放行
+
+
+def lxyy_resolve(page_url, code="qq", iface=""):
+    global _LXYY_LAST_ERR
+    last = ""
+    for _ in range(2):  # 手机网络偶发抽风，两轮重试
+        try:
+            r = requests.post(
+                LXY_API,
+                json={"url": page_url, "code": code, "browser": LXY_BROWSER,
+                      "interface": iface, "excluded": [], "caller": LXY_CALLER},
+                headers={"User-Agent": PC_UA, "Referer": "https://jx.lxyy.club/",
+                         "Origin": "https://jx.lxyy.club", "Content-Type": "application/json"},
+                timeout=15, verify=False)
+            try:
+                data = r.json()
+            except Exception:
+                # 运行时拿到的可能不是 JSON（拦截页/编码异常）：留原文头用于排查
+                snippet = (r.text or "")[:60].replace("\n", " ")
+                _LXYY_LAST_ERR = f"非JSON响应(HTTP {r.status_code}): {snippet}"
+                continue
+            if data.get("success") and data.get("url"):
+                if _is_real_media(data["url"]):
+                    return data["url"]
+                last = "返回的是播放器网页地址，非视频流"
+            else:
+                last = data.get("msg") or ""
+        except Exception as e:
+            last = f"请求失败: {type(e).__name__}"
+    _LXYY_LAST_ERR = last or "未知原因"
+    return ""
+
+
+def lxyy_race_resolve(page_url, code="qq"):
+    """lxyy 并发竞速：名字含 4K/4k 的接口优先，其余随后，首个成功即返回"""
+    if not page_url:
+        return ""
+    interfaces = lxyy_get_interfaces(page_url, code=code)
+
+    def try_iface(iface_id):
+        try:
+            r = requests.post(
+                LXY_API,
+                json={"url": page_url, "code": code, "browser": LXY_BROWSER,
+                      "interface": iface_id, "excluded": [], "caller": LXY_CALLER},
+                headers={"User-Agent": PC_UA, "Referer": "https://jx.lxyy.club/",
+                         "Origin": "https://jx.lxyy.club", "Content-Type": "application/json"},
+                timeout=15, verify=False)
+            d = r.json()
+            if d.get("success") and d.get("url") and _is_real_media(d["url"]):
+                return d["url"]
+        except Exception:
+            pass
+        return ""
+
+    # 4K/4k 名优先，其余随后；全部并发取首个成功
+    ordered = [i for i in interfaces if "4k" in (i.get("name") or "").lower()]
+    ordered += [i for i in interfaces if "4k" not in (i.get("name") or "").lower()]
+    ids = [i["id"] for i in ordered if i.get("id")]
+    if not ids:
+        # 无接口列表 → 默认线路兜底
+        return lxyy_resolve(page_url, code=code)
+
+    def race(iface_ids):
+        """并发请求给定接口，首个成功即返回"""
+        results = {}
+        done = threading.Event()
+
+        def worker(iid):
+            if done.is_set():
+                return
+            results[iid] = try_iface(iid)
+            if results[iid]:
+                done.set()  # 首个成功即通知，其余线程提前退出
+
+        threads = [threading.Thread(target=worker, args=(iid,)) for iid in iface_ids]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for iid in iface_ids:
+            if results.get(iid):
+                return results[iid]
+        return ""
+
+    # 第一轮：4K 优先
+    url = race(ids)
+    if url:
+        return url
+    # 第二轮：全接口再来一遍（应对首轮瞬时抽风/提前退出漏打）
+    url = race(ids)
+    if url:
+        return url
+    # 默认线路兜底
+    return lxyy_resolve(page_url, code=code)
+
 
 _IFACE_CACHE = {}
 _IFACE_CACHE_TTL = 5 * 60
 
 
-def _lxyy_request(page_url, code="qq", iface=""):
-    try:
-        r = requests.post(
-            LXY_API,
-            json={
-                "url": page_url, "code": code,
-                "browser": LXY_BROWSER, "interface": iface,
-                "excluded": [], "caller": LXY_CALLER,
-            },
-            headers={
-                "User-Agent": PC_UA,
-                "Referer": "https://jx.lxyy.club/",
-                "Origin": "https://jx.lxyy.club",
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/plain, */*",
-            },
-            timeout=15,
-        )
-        data = r.json()
-        if data.get("success"):
-            return (
-                True, data.get("url", ""), data.get("format", "hls"),
-                data.get("interfaces") or [],
-            )
-        print(f"[lxyy] 失败 code={code} iface={iface}: {data.get('message', '')}")
-    except Exception as e:
-        print(f"[lxyy] 异常 code={code}: {e}")
-    return False, "", "", []
-
-
-def lxyy_resolve(page_url, code="qq", iface=""):
-    ok, url, fmt, _ = _lxyy_request(page_url, code, iface)
-    return (url, fmt) if ok else (None, None)
-
-
 def lxyy_get_interfaces(page_url, code="qq"):
+    """拿 lxyy 线路列表（json 类型线路），5 分钟缓存"""
     if not page_url:
         return []
     now = time.time()
@@ -74,57 +322,95 @@ def lxyy_get_interfaces(page_url, code="qq"):
     if cache_key in _IFACE_CACHE:
         ts, ifaces = _IFACE_CACHE[cache_key]
         if now - ts < _IFACE_CACHE_TTL:
-            print(f"[lxyy] 接口列表命中缓存 code={code} ({len(ifaces)} 条)")
             return ifaces
-
-    ok, _, _, ifaces_raw = _lxyy_request(page_url, code, "")
-    if not ok:
+    try:
+        r = requests.post(
+            LXY_API,
+            json={"url": page_url, "code": code, "browser": LXY_BROWSER,
+                  "interface": "", "excluded": [], "caller": LXY_CALLER},
+            headers={"User-Agent": PC_UA, "Referer": "https://jx.lxyy.club/",
+                     "Origin": "https://jx.lxyy.club", "Content-Type": "application/json"},
+            timeout=15, verify=False)
+        data = r.json()
+        ifaces = []
+        for it in data.get("interfaces") or []:
+            if it.get("type") == "json" and it.get("id"):
+                ifaces.append({"id": it["id"], "name": it.get("name") or it["id"][:8]})
+        if ifaces:
+            _IFACE_CACHE[cache_key] = (now, ifaces)
+        return ifaces
+    except Exception:
         return []
-
-    result = []
-    for it in ifaces_raw:
-        if it.get("type") == "json" and it.get("id"):
-            result.append({
-                "id": it["id"],
-                "name": it.get("name") or it["id"][:8],
-            })
-
-    if result:
-        _IFACE_CACHE[cache_key] = (now, result)
-    return result
 
 
 # ============================================================
-# 腾讯
+# 腾讯（TW 官采，多 host 并发竞速：哪个快用哪个）
 # ============================================================
 class TxAdapter:
     SITE = "tx"
     SITE_NAME = "腾讯"
     CLASSES = [
-        ("1", "电影"), ("2", "连续剧"), ("3", "综艺"),
-        ("4", "动漫"), ("5", "少儿"), ("6", "纪录片"), ("7", "短剧"),
+        ("1", "电影"), ("2", "连续剧"), ("3", "综艺"), ("4", "动漫"),
+        ("5", "少儿"), ("6", "纪录片"), ("7", "短剧"),
     ]
     HOSTS = [
-        "https://cj.10010888.xyz",
-        "https://tianwei.qzz.io",
         "http://cj.tianwe.cn",
         "http://tianwei.qzz.io",
     ]
+    _best_host = None
+    _best_host_ts = 0
 
     def __init__(self):
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": PC_UA})
 
     def _req(self, path):
-        for host in self.HOSTS:
-            try:
-                r = self.session.get(host + path, timeout=5)
-                if r.status_code == 200:
-                    data = r.json()
-                    if isinstance(data, dict) and data.get("list"):
-                        return data
-            except Exception:
-                continue
+        """多 host 并发竞速：缓存命中的 host 优先，否则全发取最快，sticky 5 分钟。
+        手机网络丢包率高，竞速最多 2 轮"""
+        now = time.time()
+        if TxAdapter._best_host and now - TxAdapter._best_host_ts < 300:
+            data = self._try(TxAdapter._best_host, path)
+            if data:
+                return data
+        results = {}
+        for round_no in range(2):
+            results = {}
+
+            def probe(host):
+                try:
+                    t0 = time.time()
+                    r = self.session.get(host + path, timeout=8)
+                    dt = time.time() - t0
+                    if r.status_code == 200:
+                        d = r.json()
+                        if isinstance(d, dict) and d.get("list"):
+                            results[host] = (dt, d)
+                except Exception:
+                    pass
+
+            threads = [threading.Thread(target=probe, args=(h,)) for h in self.HOSTS]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            if results:
+                break
+        if results:
+            host = min(results, key=lambda h: results[h][0])  # 最快的胜出
+            TxAdapter._best_host = host
+            TxAdapter._best_host_ts = time.time()
+            return results[host][1]
+        return {}
+
+    def _try(self, host, path):
+        try:
+            r = self.session.get(host + path, timeout=8)
+            if r.status_code == 200:
+                d = r.json()
+                if isinstance(d, dict) and d.get("list"):
+                    return d
+        except Exception:
+            pass
         return {}
 
     def category(self, cid, pg, ext=None):
@@ -177,7 +463,7 @@ class IqiyiAdapter:
 
     def category(self, cid, pg, ext=None):
         try:
-            url = f"{self.HOST}/search/recommend/list?channel_id={cid}&data_type=1&page_id={pg}&ret_num=24"
+            url = f"{self.HOST}/search/recommend/list?channel_id={cid}&data_type=1&page_id={pg}&retNum=24"
             r = self.session.get(url, timeout=10)
             data = r.json()
             return (data.get("data") or {}).get("list") or []
@@ -185,30 +471,41 @@ class IqiyiAdapter:
             return []
 
     def detail_info(self, vid):
-        try:
-            url = (f"{self.HOST}/video/video/videoinfowithuser/{vid}"
-                   f"?agent_type=1&authcookie=&subkey={vid}&subscribe=1")
-            r = self.session.get(url, timeout=10)
-            return r.json().get("data", {})
-        except Exception:
-            return {}
-
-    def episodes(self, album_id):
-        try:
-            all_eps, page = [], 1
-            while page <= 10:
-                url = f"{self.HOST}/albums/album/avlistinfo?aid={album_id}&size=200&page={page}"
+        for attempt in range(2):
+            try:
+                url = (f"{self.HOST}/video/video/videoinfowithuser/{vid}"
+                       f"?agent_type=1&authcookie=&subkey={vid}&subscribe=1")
                 r = self.session.get(url, timeout=10)
                 data = r.json().get("data", {})
-                eps = data.get("epsodelist", [])
-                all_eps.extend(eps)
-                total = data.get("total", 0)
-                if len(all_eps) >= total or len(eps) < 200:
-                    break
-                page += 1
-            return all_eps
-        except Exception:
-            return []
+                if data:
+                    return data
+            except Exception:
+                pass
+            time.sleep(1)
+        return {}
+
+    def episodes(self, album_id):
+        for attempt in range(2):
+            try:
+                all_eps, page = [], 1
+                while page <= 10:
+                    url = f"{self.HOST}/albums/album/avlistinfo?aid={album_id}&size=200&page={page}"
+                    r = self.session.get(url, timeout=10)
+                    data = r.json().get("data", {})
+                    if not isinstance(data, dict) or not data.get("epsodelist"):
+                        break  # 电影等无分集接口：直接跳出走兜底
+                    eps = data.get("epsodelist", [])
+                    all_eps.extend(eps)
+                    total = data.get("total", 0)
+                    if len(all_eps) >= total or len(eps) < 200:
+                        break
+                    page += 1
+                if all_eps:
+                    return all_eps
+            except Exception:
+                pass
+            time.sleep(1)
+        return []
 
     def episode_url(self, ep):
         return ep.get("playUrl", "")
@@ -267,12 +564,18 @@ class MgtvAdapter:
             return []
 
     def detail_info(self, vid):
-        try:
-            url = f"https://pcweb.api.mgtv.com/episode/list?page=1&size=50&video_id={vid}"
-            r = self.session.get(url, timeout=10)
-            return r.json().get("data", {})
-        except Exception:
-            return {}
+        # 手机网络偶发丢包，两轮重试，避免详情偶发为空
+        for attempt in range(2):
+            try:
+                url = f"https://pcweb.api.mgtv.com/episode/list?page=1&size=50&video_id={vid}"
+                r = self.session.get(url, timeout=10)
+                data = r.json().get("data", {})
+                if data.get("list"):
+                    return data
+            except Exception:
+                pass
+            time.sleep(1)
+        return {}
 
     def episodes(self, vid):
         data = self.detail_info(vid)
@@ -385,18 +688,62 @@ class YoukuAdapter:
 
 
 # ============================================================
+# 奇迹云（采集链接匹配，qijiyun4k 线路）
+# ============================================================
+class QijiyunAdapter:
+    SITE = "qjy"
+    SITE_NAME = "奇迹云"
+    CLASSES = [
+        ("1", "电影"), ("2", "连续剧"), ("3", "综艺"),
+        ("4", "动漫"), ("5", "少儿"), ("6", "纪录片"),
+    ]
+
+    def __init__(self):
+        self.session = requests.Session()
+        self.session.headers.update({"User-Agent": PC_UA})
+
+    def _req(self, path):
+        try:
+            r = self.session.get("http://cmsyun2.qijiyun.vip" + path,
+                                timeout=15, verify=False)
+            return r.json()
+        except Exception:
+            return {}
+
+    def category(self, cid, pg, ext=None):
+        d = self._req(f"/api.php/provide/vod/?ac=list&t={cid}&pg={pg}")
+        return d.get("list", [])
+
+    def detail(self, vid):
+        d = self._req(f"/api.php/provide/vod/?ac=detail&ids={vid}")
+        lst = d.get("list", [])
+        return lst[0] if lst else {}
+
+    def search(self, key, pg):
+        d = self._req(f"/api.php/provide/vod/?ac=list&wd={quote(key)}&pg={pg}")
+        return d.get("list", [])
+
+    def get_filter_objects(self, cid):
+        year = [{"n": "全部", "v": ""}] + [{"n": str(y), "v": str(y)} for y in range(2026, 2014, -1)]
+        return [{"key": "year", "name": "年份", "value": year}]
+
+
+# ============================================================
 # 主 Spider
 # ============================================================
 class Spider(BaseSpider):
     PAGE_SIZE = 20
     MAX_PAGECOUNT = 999
 
+    # 腾讯分类下追加的其他平台采集（tid → [(site, cid)])
     def init(self, extend=""):
+        self.extend = extend or ""
         self.adapters = {
             "tx": TxAdapter(),
             "iq": IqiyiAdapter(),
             "mg": MgtvAdapter(),
             "yk": YoukuAdapter(),
+            "qjy": QijiyunAdapter(),
         }
 
     def destroy(self):
@@ -460,16 +807,32 @@ class Spider(BaseSpider):
         except Exception:
             return ""
 
+    def getName(self): return "官解"
+
+    def getDependence(self):
+        """安卓 4.x APK 依赖声明（requests + pycryptodome 烧进 APK）"""
+        return "requests"
+
+    def searchContentPage(self, key, pg):
+        """安卓 base.Spider 搜索分页入口"""
+        return self.searchContent(key, False, pg)
+
     # ========== 首页 ==========
     def homeContent(self, filter=False):
+        cache_key = ("home", filter)
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+        # 只显示腾讯分类（名称不带平台前缀）；其他平台采集追加到分类列表里
         classes, filters = [], {}
-        for site in ["tx", "iq", "mg", "yk"]:
-            adapter = self.adapters[site]
-            for cid, cname in adapter.CLASSES:
-                tid = f"{site}_{cid}"
-                classes.append({"type_id": tid, "type_name": f"{adapter.SITE_NAME}·{cname}"})
-                filters[tid] = adapter.get_filter_objects(cid)
-        return {"class": classes, "filters": filters}
+        adapter = self.adapters["tx"]
+        for cid, cname in adapter.CLASSES:
+            tid = f"tx_{cid}"
+            classes.append({"type_id": tid, "type_name": cname})
+            filters[tid] = adapter.get_filter_objects(cid)
+        result = {"class": classes, "filters": filters}
+        _cache_set(cache_key, result)
+        return result
 
     def homeVideoContent(self):
         try:
@@ -483,12 +846,65 @@ class Spider(BaseSpider):
         except Exception:
             return {"list": []}
 
+    def _map_items(self, site, items):
+        """各平台列表项 → 统一 vod 结构"""
+        videos = []
+        if site == "tx":
+            for it in items:
+                videos.append({
+                    "vod_id": f"tx_{it.get('vod_id', '')}",
+                    "vod_name": it.get("vod_name", ""),
+                    "vod_pic": it.get("vod_pic", ""),
+                    "vod_remarks": it.get("vod_remarks", ""),
+                })
+        elif site == "iq":
+            for it in items:
+                try:
+                    vid = it.get("albumId") or it.get("tvId") or ""
+                    if not vid: continue
+                    videos.append({
+                        "vod_id": f"iq_{vid}",
+                        "vod_name": it.get("name", "") or "",
+                        "vod_pic": self._iq_pic(it.get("imageUrl", "")),
+                        "vod_remarks": self._iq_remarks(it),
+                    })
+                except Exception:
+                    continue
+        elif site == "mg":
+            for it in items:
+                ppid = it.get("playPartId")
+                if not ppid: continue
+                videos.append({
+                    "vod_id": f"mg_{ppid}",
+                    "vod_name": it.get("title", ""),
+                    "vod_pic": it.get("img", ""),
+                    "vod_remarks": it.get("updateInfo", "")
+                                     or (it.get("rightCorner") or {}).get("text", ""),
+                })
+        elif site == "yk":
+            for it in items:
+                link = it.get("videoLink", "")
+                m = re.search(r'id_([A-Za-z0-9=]+)', link)
+                if not m: continue
+                videos.append({
+                    "vod_id": f"yk_{m.group(1)}",
+                    "vod_name": it.get("title", ""),
+                    "vod_pic": it.get("img", ""),
+                    "vod_remarks": it.get("subTitle", ""),
+                })
+        return videos
+
     # ========== 分类 ==========
     def categoryContent(self, tid="1", pg="1", filter=False, extend=None):
         tid = str(tid or "1")
         try: pg_num = int(pg or 1)
         except: pg_num = 1
         ext = self._safe_dict(extend)
+
+        cache_key = ("cat", tid, pg_num, tuple(sorted(ext.items())) if ext else ())
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
 
         if "_" not in tid:
             return {"list": [], "page": pg_num, "pagecount": 1, "limit": 0, "total": 0, "filters": {}}
@@ -500,63 +916,32 @@ class Spider(BaseSpider):
         videos = []
         try:
             items = adapter.category(cid, pg_num, ext)
-            if site == "tx":
-                for it in items:
-                    videos.append({
-                        "vod_id": f"tx_{it.get('vod_id', '')}",
-                        "vod_name": it.get("vod_name", ""),
-                        "vod_pic": it.get("vod_pic", ""),
-                        "vod_remarks": it.get("vod_remarks", ""),
-                    })
-            elif site == "iq":
-                for it in items:
-                    try:
-                        vid = it.get("albumId") or it.get("tvId") or ""
-                        if not vid: continue
-                        videos.append({
-                            "vod_id": f"iq_{vid}",
-                            "vod_name": it.get("name", "") or "",
-                            "vod_pic": self._iq_pic(it.get("imageUrl", "")),
-                            "vod_remarks": self._iq_remarks(it),
-                        })
-                    except Exception:
-                        continue
-            elif site == "mg":
-                for it in items:
-                    ppid = it.get("playPartId")
-                    if not ppid: continue
-                    videos.append({
-                        "vod_id": f"mg_{ppid}",
-                        "vod_name": it.get("title", ""),
-                        "vod_pic": it.get("img", ""),
-                        "vod_remarks": it.get("updateInfo", "")
-                                         or (it.get("rightCorner") or {}).get("text", ""),
-                    })
-            elif site == "yk":
-                for it in items:
-                    link = it.get("videoLink", "")
-                    m = re.search(r'id_([A-Za-z0-9=]+)', link)
-                    if not m: continue
-                    videos.append({
-                        "vod_id": f"yk_{m.group(1)}",
-                        "vod_name": it.get("title", ""),
-                        "vod_pic": it.get("img", ""),
-                        "vod_remarks": it.get("subTitle", ""),
-                    })
+            videos += self._map_items(site, items)
         except Exception as e:
             print(f"[{site}] categoryContent 异常: {e}")
+
+        # 筛选后为空 → 兜底：返回未筛选原列表（封面不变）
+        if ext and not videos:
+            try:
+                items = adapter.category(cid, pg_num, {})
+                videos = self._map_items(site, items)
+            except Exception:
+                pass
 
         has_next = len(videos) >= self.PAGE_SIZE
         pagecount = min(pg_num + 1 if has_next else pg_num, self.MAX_PAGECOUNT)
         filters_dict = {o["key"]: o["value"] for o in adapter.get_filter_objects(cid)}
 
-        return {
+        result = {
             "list": videos, "page": pg_num,
             "pagecount": pagecount,
             "limit": self.PAGE_SIZE,
             "total": pagecount * self.PAGE_SIZE,
             "filters": filters_dict,
         }
+        if videos:  # 空列表不缓存，避免抽风锁死
+            _cache_set(cache_key, result)
+        return result
 
     # ========== 详情 ==========
     def detailContent(self, ids=None):
@@ -565,41 +950,52 @@ class Spider(BaseSpider):
         full_id = str(ids[0])
         if "_" not in full_id: return {"list": []}
         site, real_id = full_id.split("_", 1)
+
+        cache_key = ("detail", full_id)
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+
         try:
-            if site == "tx": return self._detail_tx(real_id)
-            if site == "iq": return self._detail_iq(real_id)
-            if site == "mg": return self._detail_mg(real_id)
-            if site == "yk": return self._detail_yk(real_id)
+            if site == "tx": result = self._detail_tx(real_id)
+            elif site == "iq": result = self._detail_iq(real_id)
+            elif site == "mg": result = self._detail_mg(real_id)
+            elif site == "yk": result = self._detail_yk(real_id)
+            elif site == "qjy": result = self._detail_qjy(real_id)
+            else: result = {"list": []}
         except Exception as e:
             print(f"[{site}] detailContent 异常: {e}")
-        return {"list": []}
+            result = {"list": []}
+        # 空结果不缓存（避免瞬时抽风把空详情锁死 5 分钟）
+        if result.get("list"):
+            _cache_set(cache_key, result)
+        return result
 
     def _build_multi_line_detail(self, site, real_id, vod_meta, ep_items):
+        """线路顺序：洛雪线路 → 手动线路(MANUAL_LINES) → 4K直解 → 原始直链"""
         if not ep_items:
             return {"list": []}
 
-        first_url = ep_items[0][1]
-        code = LXY_CODES.get(site, "qq")
-        interfaces = []
-        if first_url:
-            try:
-                interfaces = lxyy_get_interfaces(first_url, code=code)
-                if interfaces:
-                    print(f"[{site}] 拿到 {len(interfaces)} 个接口: {[i['name'] for i in interfaces]}")
-            except Exception as e:
-                print(f"[{site}] 拿接口列表异常: {e}")
-
-        play_from_list = ["自动"]
-        auto_eps = [f"{name}${site}_{real_id}_{i}_auto" for i, (name, _) in enumerate(ep_items)]
-        play_url_list = ["#".join(auto_eps)]
-
-        for iface in interfaces[:MAX_IFACE_LINES]:
-            iface_id = iface["id"]
-            label = iface.get("name", iface_id[:8])
-            line_eps = [f"{name}${site}_{real_id}_{i}_{iface_id}"
-                        for i, (name, _) in enumerate(ep_items)]
-            play_from_list.append(label)
-            play_url_list.append("#".join(line_eps))
+        play_from_list = []
+        play_url_list = []
+        # 1. 洛雪线路：只返回第一条解析
+        play_from_list.append("洛雪线路")
+        eps = [f"{name}${site}_{real_id}_{i}_lx" for i, (name, _) in enumerate(ep_items)]
+        play_url_list.append("#".join(eps))
+        # 2. 手动追加线路（JSON解析等，排在洛雪之后、4K直解之前）
+        for line in MANUAL_LINES:
+            play_from_list.append(line["name"])
+            eps = [f"{name}${site}_{real_id}_{i}_{line['key']}"
+                   for i, (name, _) in enumerate(ep_items)]
+            play_url_list.append("#".join(eps))
+        # 3. 4K直解（txnp 4K 线路）
+        play_from_list.append("4K直解")
+        eps = [f"{name}${site}_{real_id}_{i}_lx4K" for i, (name, _) in enumerate(ep_items)]
+        play_url_list.append("#".join(eps))
+        # 4. 原始直链（走客户端本地解析）
+        play_from_list.append("原始直链")
+        eps = [f"{name}${site}_{real_id}_{i}_raw" for i, (name, _) in enumerate(ep_items)]
+        play_url_list.append("#".join(eps))
 
         vod = dict(vod_meta)
         vod["vod_id"] = f"{site}_{real_id}"
@@ -638,6 +1034,11 @@ class Spider(BaseSpider):
             name = ep.get("shortTitle") or f"第{ep.get('order', i + 1)}集"
             url = self.adapters["iq"].episode_url(ep)
             ep_items.append((name, url))
+        if not ep_items:
+            # 电影等单集条目：avlistinfo 不适用（返回参数错误），用详情自带 playUrl 兜底
+            play_url = info.get("playUrl") or ""
+            if play_url:
+                ep_items = [("正片", play_url)]
         cats = info.get("categories") or []
         type_name = ",".join([c.get("name", "") for c in cats if c.get("name")])
         meta = {
@@ -660,11 +1061,16 @@ class Spider(BaseSpider):
             ep_items.append((name, url))
         series = data.get("series") or [{}]
         info = data.get("info") or {}
+        first = eps[0] if eps else {}
+        raw_t3 = str(first.get("t3") or "")
+        # t3 形如「剧名 第1集」，去掉集数后才是标题；t1 只是序号「1」，不能当标题
+        t3_title = re.sub(r"\s*第\d+集$", "", raw_t3) if raw_t3 else ""
         vod_name = (
-            (series[0].get("name") if series else "")
+            t3_title
+            or (series[0].get("name") if series and series[0].get("name") else "")
             or info.get("name")
-            or (eps[0].get("t1") if eps else "")
-            or (eps[0].get("t3") if eps else "")
+            or (str(first.get("t1")) if first.get("t1") not in (None, "") else "")
+            or raw_t3
             or f"芒果_{real_id}"
         )
         meta = {
@@ -684,89 +1090,102 @@ class Spider(BaseSpider):
             name = ep.get("displayName") or ep.get("title") or f"第{i + 1}集"
             url = self.adapters["yk"].episode_url(ep)
             ep_items.append((name, url))
-        src_name = data.get("sourceName", "优酷")
+        # 剧名/封面：优先 titleDTO（首集或顶层），兜底首集字段
+        td = (eps[0].get("titleDTO") if eps else None) or {}
+        vod_name = td.get("displayName") or td.get("title") or (eps[0].get("title", "") if eps else "")
+        vod_pic = (eps[0].get("titleDTO") or {}).get("vThumbUrl") if eps else ""
+        if not vod_pic:
+            vod_pic = eps[0].get("thumbUrl") or eps[0].get("vodImg") or "" if eps else ""
         meta = {
-            "vod_name": eps[0].get("title", "") if eps else "",
-            "vod_pic": eps[0].get("thumbUrl", "") if eps else "",
+            "vod_name": vod_name,
+            "vod_pic": vod_pic,
             "vod_content": "",
-            "vod_remarks": src_name,
+            "vod_remarks": data.get("sourceName", "优酷"),
         }
         return self._build_multi_line_detail("yk", real_id, meta, ep_items)
+
+    def _detail_qjy(self, real_id):
+        v = self.adapters["qjy"].detail(real_id)
+        if not v: return {"list": []}
+        # 奇迹云：播放地址即直链（mkv/m3u8），单线路「奇迹云」直出，不套解析线路
+        lines = str(v.get("vod_play_url", "")).split("$$$")
+        eps = lines[0].split("#") if lines else []
+        ep_items = []
+        for ep in eps:
+            parts = ep.split("$")
+            if len(parts) >= 2:
+                ep_items.append((parts[0], parts[1]))
+        meta = {
+            "vod_name": v.get("vod_name", ""),
+            "vod_pic": v.get("vod_pic", "") or "",
+            "vod_content": v.get("vod_content", ""),
+            "vod_remarks": v.get("vod_remarks", ""),
+        }
+        if not ep_items:
+            return {"list": []}
+        play_eps = [f"{name}$qjy_{real_id}_{i}" for i, (name, _) in enumerate(ep_items)]
+        vod = dict(meta)
+        vod["vod_id"] = f"qjy_{real_id}"
+        vod["vod_play_from"] = "奇迹云"
+        vod["vod_play_url"] = "#".join(play_eps)
+        return {"list": [vod]}
 
     # ========== 搜索 ==========
     def searchContent(self, key="", quick=False, pg="1"):
         if not key: return {"list": []}
         try: pg_num = int(pg or 1)
         except: pg_num = 1
-        results = []
 
+        cache_key = ("search", key, pg_num)
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+
+        # 搜索统一走 TW 官采接口（覆盖四平台），平台从结果 type_name/play_from 匹配
+        results = []
         try:
-            for it in self.adapters["tx"].search(key, pg_num):
+            items = self.adapters["tx"].search(key, pg_num)
+            for it in items:
                 results.append({
                     "vod_id": f"tx_{it.get('vod_id', '')}",
                     "vod_name": it.get("vod_name", ""),
-                    "vod_pic": it.get("vod_pic", ""),
-                    "vod_remarks": it.get("vod_remarks", ""),
+                    "vod_pic": it.get("vod_pic", "") or "",
+                    "vod_remarks": it.get("vod_remarks", "") or it.get("type_name", ""),
                 })
-        except Exception: pass
+        except Exception:
+            pass
 
+        # 奇迹云采集源并入搜索
         try:
-            for it in self.adapters["iq"].search(key, pg_num):
-                info = it.get("albumDocInfo", {})
-                if not info.get("albumId"): continue
+            for it in self.adapters["qjy"].search(key, pg_num):
                 results.append({
-                    "vod_id": f"iq_{info['albumId']}",
-                    "vod_name": info.get("albumTitle", ""),
-                    "vod_pic": info.get("albumVImage", ""),
-                    "vod_remarks": info.get("tvFocus", ""),
+                    "vod_id": f"qjy_{it.get('vod_id', '')}",
+                    "vod_name": it.get("vod_name", ""),
+                    "vod_pic": it.get("vod_pic", "") or "",
+                    "vod_remarks": it.get("vod_remarks", "") or it.get("type_name", ""),
                 })
-        except Exception: pass
+        except Exception:
+            pass
 
-        try:
-            for it in self.adapters["mg"].search(key, pg_num):
-                data = it.get("data", {}) or {}
-                sources = data.get("sourceList")
-                if not sources:
-                    years = data.get("yearList") or []
-                    sources = years[0].get("sourceList") if years else None
-                if not sources: continue
-                pic = data.get("pic") or (data.get("yearList", [{}])[0].get("pic", "") if data.get("yearList") else "")
-                title = data.get("title") or (data.get("yearList", [{}])[0].get("title", "") if data.get("yearList") else "")
-                results.append({
-                    "vod_id": f"mg_{sources[0].get('vid', '')}",
-                    "vod_name": title,
-                    "vod_pic": pic,
-                    "vod_remarks": data.get("playTime", ""),
-                })
-        except Exception: pass
-
-        try:
-            for it in self.adapters["yk"].search(key, pg_num):
-                cd = it.get("commonData")
-                if not cd or not cd.get("showId"): continue
-                results.append({
-                    "vod_id": f"yk_{cd['showId']}",
-                    "vod_name": cd.get("titleDTO", {}).get("displayName", ""),
-                    "vod_pic": cd.get("posterDTO", {}).get("vThumbUrl", ""),
-                    "vod_remarks": cd.get("stripeBottom", ""),
-                })
-        except Exception: pass
-
-        return {"list": results, "page": pg_num}
+        result = {"list": results, "page": pg_num}
+        if results:  # 空结果不缓存，避免抽风锁死
+            _cache_set(cache_key, result)
+        return result
 
     # ========== 播放 ==========
     def playerContent(self, flag="", id="", vipFlags=None):
         id = str(id or "")
-        parts = id.rsplit("_", 3)
-        if len(parts) == 4:
-            site, real_id, idx_str, iface = parts
-        elif len(parts) == 3:
-            site, real_id, idx_str = parts
-            iface = "auto"
-        else:
+        # id = site_realid_idx_iface（iface 可含下划线，如 lx_4K；奇迹云无 iface，两段）
+        site, _, rest = id.partition("_")
+        if not site or not rest:
             return {"parse": 1, "url": "", "msg": "id 格式错误"}
-        try: idx = int(idx_str)
+        segs = rest.split("_")
+        if len(segs) < 2:
+            return {"parse": 1, "url": "", "msg": "id 格式错误"}
+        try: idx = int(segs[1])
         except: idx = 0
+        iface = "_".join(segs[2:]) if len(segs) > 2 else ""
+        real_id = segs[0]
 
         adapter = self.adapters.get(site)
         if not adapter:
@@ -790,10 +1209,16 @@ class Spider(BaseSpider):
 
         elif site == "iq":
             eps = adapter.episodes(real_id)
-            if idx >= len(eps):
-                return {"parse": 1, "url": "", "msg": "集数越界"}
-            play_page_url = adapter.episode_url(eps[idx])
-            extra_header = {"User-Agent": PC_UA, "Referer": "https://www.iqiyi.com/"}
+            if not eps:
+                # 电影等单集条目：无分集接口，用详情 playUrl 兜底
+                info = adapter.detail_info(real_id)
+                play_page_url = info.get("playUrl") or ""
+                extra_header = {"User-Agent": PC_UA, "Referer": "https://www.iqiyi.com/"}
+            else:
+                if idx >= len(eps):
+                    return {"parse": 1, "url": "", "msg": "集数越界"}
+                play_page_url = adapter.episode_url(eps[idx])
+                extra_header = {"User-Agent": PC_UA, "Referer": "https://www.iqiyi.com/"}
 
         elif site == "mg":
             eps = adapter.episodes(real_id)
@@ -809,42 +1234,81 @@ class Spider(BaseSpider):
             play_page_url = adapter.episode_url(eps[idx])
             extra_header = {"User-Agent": PC_UA, "Referer": "https://v.youku.com/"}
 
+        elif site == "qjy":
+            # 奇迹云：播放地址即直链（mkv/m3u8），直出不走解析
+            v = adapter.detail(real_id)
+            lines = str(v.get("vod_play_url", "")).split("$$$")
+            eps = lines[0].split("#") if lines else []
+            if idx >= len(eps):
+                return {"parse": 1, "url": "", "msg": "集数越界"}
+            raw = eps[idx].split("$")[1] if "$" in eps[idx] else ""
+            if raw:
+                return {"parse": 0, "url": raw,
+                        "header": {"User-Agent": PC_UA,
+                                  "Referer": "http://cmsyun2.qijiyun.vip/"}}
+            return {"parse": 1, "url": "", "msg": "无法获取播放地址"}
+
         if not play_page_url:
             return {"parse": 1, "url": "", "msg": "无法获取播放页 URL"}
 
-        if ".m3u8" in play_page_url or ".mp4" in play_page_url:
+        # txnp 只接受 https，统一升级
+        if play_page_url.startswith("http://"):
+            play_page_url = "https://" + play_page_url[len("http://"):]
+
+        if ".m3u8" in play_page_url or ".mp4" in play_page_url or ".mkv" in play_page_url:
             return {"parse": 0, "url": play_page_url, "header": extra_header}
 
-        # ★★★ 只改这里：自动线路 → parse:0 + jx:1 弹框 ★★★
+        # 线路路由：自动 → 弹框；洛雪 → txnp；接口线路 → lxyy
         if iface == "auto":
             print(f"[{site}] 第{idx}集 [自动] → 本地解析器（弹框）")
-            return {
-                "parse": 0,
-                "jx": 1,
-                "url": play_page_url,
-                "header": extra_header,
-            }
+            return {"parse": 0, "jx": 1, "url": play_page_url, "header": extra_header}
 
-        # 指定接口 → lxyy 直链（保持原样）
-        code = LXY_CODES.get(site, "qq")
-        print(f"[{site}] 第{idx}集 [{iface[:8]}] → lxyy 直链")
-        m3u8, fmt = lxyy_resolve(play_page_url, code=code, iface=iface)
-        if m3u8:
-            return {"parse": 0, "url": m3u8, "header": extra_header}
+        # 线路路由：洛雪线路 → lxyy 并发竞速（4K 名优先）；fy4k/手动线路 → GET 接口；4K直解 → txnp 4K；原始直链 → 本地解析
+        if iface == "lx":
+            print(f"[{site}] 第{idx}集 [洛雪线路] → lxyy 并发竞速")
+            m3u8 = lxyy_race_resolve(play_page_url, code=LXY_CODES.get(site, "qq"))
+            if m3u8:
+                return {"parse": 0, "url": m3u8, "header": extra_header}
+            return {"parse": 0, "url": "",
+                    "msg": f"洛雪解析失败（{_LXYY_LAST_ERR}）"}
 
-        # lxyy 指定接口失败 → 降级 auto
-        m3u8, fmt = lxyy_resolve(play_page_url, code=code, iface="")
-        if m3u8:
-            return {"parse": 0, "url": m3u8, "header": extra_header}
+        if iface == "lx4K":
+            print(f"[{site}] 第{idx}集 [4K直解] → txnp 4K 直解")
+            try:
+                import Crypto  # noqa: F401
+            except ImportError:
+                return {"parse": 0, "url": "", "msg": "4K直解失败：环境缺 pycryptodome"}
+            m3u8 = txnp_resolve(adapter.session, play_page_url, route="4K")
+            if m3u8:
+                return {"parse": 0, "url": m3u8, "header": extra_header}
+            return {"parse": 0, "url": "", "msg": "4K直解失败"}
 
-        # lxyy 全失败 → 也弹框让用户选
-        print(f"[{site}] lxyy 全失败 → 本地解析器（弹框）")
-        return {
-            "parse": 0,
-            "jx": 1,
-            "url": play_page_url,
-            "header": extra_header,
-        }
+        if iface == "raw":
+            print(f"[{site}] 第{idx}集 [原始直链] → 客户端本地解析")
+            return {"parse": 0, "jx": 1, "url": play_page_url, "header": extra_header}
+
+        print(f"[{site}] 第{idx}集 [{iface[:8]}] → 手动线路")
+        for line in MANUAL_LINES:
+            if line["key"] == iface:
+                if line["type"] == "direct":
+                    return {"parse": 0, "url": play_page_url, "header": extra_header}
+                if line["type"] == "lxyy":
+                    m3u8 = lxyy_resolve(play_page_url, code=LXY_CODES.get(site, "qq"),
+                                      iface=line.get("iface", ""))
+                    if m3u8:
+                        return {"parse": 0, "url": m3u8, "header": extra_header}
+                if line["type"] == "resolve":
+                    api = line["url"].replace("{url}", requests.utils.quote(play_page_url, safe=""))
+                    try:
+                        r = requests.get(api, headers={"User-Agent": PC_UA}, timeout=20)
+                        d = r.json()
+                        m3u8 = d.get("url") or d.get("m3u8") or ""
+                        if m3u8:
+                            return {"parse": 0, "url": m3u8, "header": extra_header}
+                    except Exception:
+                        pass
+                return {"parse": 0, "url": "", "msg": "手动线路解析失败"}
+        return {"parse": 0, "url": "", "msg": "未知线路"}
 
 
 # ============================================================
@@ -863,15 +1327,10 @@ if __name__ == "__main__":
             detail = spider.detailContent([vid])
             if detail["list"]:
                 d = detail["list"][0]
-                play_froms = d["vod_play_from"].split("$$$")
-                play_urls = d["vod_play_url"].split("$$$")
-                print(f"\n[tx] {d['vod_name']}, 线路数={len(play_froms)}")
-                for i, (f, u) in enumerate(zip(play_froms, play_urls)):
-                    print(f"   线路{i+1}: {f}, 集数={len(u.split('#'))}")
+                print(f"\n[tx] {d['vod_name']}, 线路={d['vod_play_from']}, 集数={len(d['vod_play_url'].split('#'))}")
 
-                # 测自动
-                ep_id = play_urls[0].split("#")[0].split("$")[1]
-                pc = spider.playerContent(play_froms[0], ep_id)
-                print(f"\n   [自动] 返回字段: {pc}")
+                ep_id = d["vod_play_url"].split("#")[0].split("$")[1]
+                pc = spider.playerContent(d["vod_play_from"], ep_id)
+                print(f"\n   [4K直解] parse={pc.get('parse')} url={(pc.get('url') or '')[:80]}")
     finally:
         spider.destroy()
