@@ -10,15 +10,6 @@
       "filterable": 0
     },
     {
-      "key": "py_新云帧享",
-      "name": "新云帧享.py",
-      "type": 3,
-      "api": "./新云帧享.py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1
-    },
-    {
       "key": "py_iysdq1_spider",
       "name": "iysdq1_spider.py",
       "type": 3,
@@ -476,26 +467,6 @@
       "name": "txnp",
       "type": 0,
       "url": "https://bfq.txnp.cn/player?url=",
-      "ext": {
-        "header": {
-          "user-agent": "Mozilla/5.0 (Linux; Android 13; V2049A Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36"
-        }
-      }
-    },
-    {
-      "name": "fy4k",
-      "type": 0,
-      "url": "https://jx4k.fuyingapi.top/api/?key=b142268618539d78bf299b65273cb043&url=",
-      "ext": {
-        "header": {
-          "user-agent": "Mozilla/5.0 (Linux; Android 13; V2049A Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36"
-        }
-      }
-    },
-    {
-      "name": "小白4K",
-      "type": 0,
-      "url": "https://api.52xiaobai.cn/api/parse.php?token=0feaf3cb89a8ca4d9a88807a5954e4d7&url=",
       "ext": {
         "header": {
           "user-agent": "Mozilla/5.0 (Linux; Android 13; V2049A Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36"
