@@ -197,6 +197,40 @@ MANUAL_LINES = [
 ]
 
 
+def _resolve_manual(api, play_page_url, timeout=20):
+    """resolve 型线路 GET 接口 → m3u8 直链，带重试与正则兜底。
+
+    接口偶发抖动（空响应/非 JSON/限流页）会让 r.json() 直接抛异常，
+    原实现一次失败即整条线路报废（电视网络上表现为「解析失效」）。
+    这里两轮重试，JSON 失败再退正则抓 url，抖动不再致命。
+    """
+    last_err = ""
+    for attempt in range(2):
+        try:
+            r = requests.get(api, headers={"User-Agent": PC_UA}, timeout=timeout)
+            try:
+                d = r.json()
+            except Exception:
+                last_err = "响应非 JSON"
+                m = re.search(r'"(?:url|m3u8|data)"\s*:\s*"(https?://[^"]+)"', r.text)
+                d = {"url": m.group(1)} if m else {}
+            if not d:
+                last_err = "空响应"
+                continue
+            # 兼容扁平 {url} 与嵌套 {data:{url}} 两种结构
+            url = d.get("url") or d.get("m3u8") or ""
+            if not url and isinstance(d.get("data"), dict):
+                url = d["data"].get("url") or d["data"].get("m3u8") or ""
+            if url and str(url).startswith("http"):
+                return url
+            last_err = "无 url 字段"
+        except Exception as e:
+            last_err = str(e)[:80]
+        if attempt == 0:
+            time.sleep(1.0)
+    return ""
+
+
 def _is_real_media(url):
     """洛雪接口会混着返回「网页播放器地址」（svip.qlplayer.cyou/?url=…），
     这类地址当直链播必失败——HEAD 校验 Content-Type，只认真媒体。
@@ -1299,14 +1333,9 @@ class Spider(BaseSpider):
                         return {"parse": 0, "url": m3u8, "header": extra_header}
                 if line["type"] == "resolve":
                     api = line["url"].replace("{url}", requests.utils.quote(play_page_url, safe=""))
-                    try:
-                        r = requests.get(api, headers={"User-Agent": PC_UA}, timeout=20)
-                        d = r.json()
-                        m3u8 = d.get("url") or d.get("m3u8") or ""
-                        if m3u8:
-                            return {"parse": 0, "url": m3u8, "header": extra_header}
-                    except Exception:
-                        pass
+                    m3u8 = _resolve_manual(api, play_page_url)
+                    if m3u8:
+                        return {"parse": 0, "url": m3u8, "header": extra_header}
                 return {"parse": 0, "url": "", "msg": "手动线路解析失败"}
         return {"parse": 0, "url": "", "msg": "未知线路"}
 
