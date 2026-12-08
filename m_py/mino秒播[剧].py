@@ -215,14 +215,9 @@ class ShanZhaSpider(BaseSpider):
         return None
 
     def destroy(self):
-        self._exp = 0.0
-        try:
-            sess = ShanZhaSpider._session
-            if sess is not None:
-                sess.close()
-        except Exception:
-            pass
-        ShanZhaSpider._session = None
+        # 不 close Session：常驻复用是设计目标，close 会与在途请求互等
+        # 卡死（电视壳退出播放时高发）；只作废会话，下次 _api 自动重握手。
+        ShanZhaSpider._exp = 0.0
 
     def init(self, extend=''):
         try:
@@ -628,12 +623,12 @@ class ShanZhaSpider(BaseSpider):
                 except Exception:
                     pass
             # 解密「之后」再缓存（旧版在解密前浅拷贝，缓存里永远是密文，兜底无效）；
-            # 只缓存成功响应，限量 128 条按插入顺序淘汰
+            # 只缓存成功响应，限量 48 条按插入顺序淘汰（1GB 内存盒子收紧）
             if last.get('code') in (0, 1) and isinstance(last.get('data'), (dict, list)):
                 try:
                     cache = ShanZhaSpider._last_ok
                     cache[key] = (time.time(), dict(last))
-                    while len(cache) > 128:
+                    while len(cache) > 48:
                         cache.pop(next(iter(cache)))
                 except Exception:
                     pass
@@ -847,7 +842,7 @@ class ShanZhaSpider(BaseSpider):
             try:
                 cache = ShanZhaSpider._search_cache
                 cache[(kw, bool(quick), page)] = (time.time(), res)
-                if len(cache) > 100:
+                if len(cache) > 40:              # 1GB 内存盒子：收紧上限
                     now = time.time()
                     for ck in [k for k, v in cache.items() if now - v[0] > 300]:
                         cache.pop(ck, None)
@@ -922,41 +917,30 @@ class ShanZhaSpider(BaseSpider):
         return ''
 
     def _resolve_round(self, cands, deadline):
-        """并发打一轮候选，谁先解出直链用谁；到预算就收手。
+        """串行打一轮候选：谁先解出直链用谁；到预算就收手。
 
-1080P 这类线实测要连打三次才成功（1.5s 空、1.0s 空、1.8s 出链），
-所以「一轮失败」不算判死，由 _resolve 在预算内再补轮次。
-"""
-        box = {}
-        lock = threading.Lock()
-        state = {'left': len(cands)}
-        done = threading.Event()
+        1080P 这类线实测要连打三次才成功（1.5s 空、1.0s 空、1.8s 出链），
+        所以「一轮失败」不算判死，由 _resolve 在预算内再补轮次。
 
-        def run(target):
-            real = ''
+        不用并发线程：电视壳（FongMi/Chaquopy）里 Python 线程与 Java UI 线程
+        同进程，退出播放时残留解析线程与壳子互等 requests 连接池锁 → 卡死。
+        串行 + 短超时 + 预算封顶同样能在 RESOLVE_BUDGET 内出结果。
+        """
+        for target in cands:
+            left = deadline - time.time()
+            if left <= 0:
+                break
             try:
-                left = max(0.8, deadline - time.time())
                 txt = self._http(target, 'GET', None,
                                  {'User-Agent': self.UA,
                                   'Referer': 'https://www.google.com/'},
                                  timeout=min(self.RESOLVE_TIMEOUT, left))
                 real = self._parse_play(txt.decode('utf-8', 'ignore'))
+                if real:
+                    return real, target
             except Exception:
-                real = ''
-            with lock:
-                if real and 'real' not in box:
-                    box['real'] = real
-                    box['api'] = target
-                state['left'] -= 1
-                if state['left'] <= 0 or 'real' in box:
-                    done.set()
-
-        for t in cands:
-            th = threading.Thread(target=run, args=(t,), daemon=True)
-            th.start()
-        done.wait(max(0.5, min(self.RESOLVE_BUDGET,
-                               deadline - time.time())))
-        return box.get('real') or ''
+                continue
+        return '', ''
 
     def _resolve(self, ticket):
         """ticket → (真实地址, 解析接口兜底地址)。"""
@@ -979,48 +963,58 @@ class ShanZhaSpider(BaseSpider):
             return '', ''
         deadline = time.time() + self.RESOLVE_BUDGET
         for _ in range(self.RESOLVE_TRIES):
-            real = self._resolve_round(cands, deadline)
+            real, hit = self._resolve_round(cands, deadline)
             if real:
-                return real, cands[0]
+                return real, hit
             if time.time() >= deadline - 0.4:
                 break
         return '', cands[0]
 
     def playerContent(self, flag, id, vipFlags=None):
+        hdr = {'User-Agent': self.UA}
         pid = (id or '').strip()
-        token = pid
-        if '|' in pid:
-            _, token = pid.split('|', 1)
+        if not pid:
+            return {'parse': 1, 'url': '', 'header': hdr}
+        # 壳传参两种形态都要吃：单集段落（标准）/ 整条线路（# 分隔多集）。
+        # 逐段尝试：点哪段播哪段，单段取票失败不牵连其他段。
+        for seg in [s for s in pid.split('#') if s.strip()] or [pid]:
+            token = seg.strip()
+            if '$' in token:                        # 剥集数/集名前缀：01$xxx
+                token = token.split('$', 1)[1]
+            if '|' in token:                        # 剥线路前缀：mgtv|tk:xxx
+                _, token = token.split('|', 1)
             token = token.strip()
-        if not token:
-            return {'parse': 1, 'url': '', 'header': {'User-Agent': self.UA}}
-        # 同一集重播/重试：直接用缓存的真实地址，省掉取票+解析两次往返。
-        # m3u8 token 常见 5~10 分钟失效，原来 600s 盲信会让重播拿到死链，
-        # 所以缩短 TTL 且命中时做一次 HEAD 活性校验。
-        ent = ShanZhaSpider._play_cache.get(token)
-        if ent and time.time() - ent[0] < self.PLAY_TTL and str(ent[1]).startswith('http'):
-            # 刚取到的地址（FRESH_TTL 内）几乎不可能已经失效，直接复用：
-            # 同一集连点两次就该秒开。只有「放了一会儿」的地址才做 HEAD 校验，
-            # 这样既不会拿死链糊弄播放器，也不会让重播白白多等 1~2s。
-            if time.time() - ent[0] < ShanZhaSpider.FRESH_TTL or self._uri_alive(ent[1]):
-                return {'parse': 0, 'url': ent[1], 'header': {'User-Agent': self.UA}}
-            ShanZhaSpider._play_cache.pop(token, None)   # 死链：丢掉重新取票
-        ticket = self._ticket(token)
-        if ticket:
-            real, fallback = self._resolve(ticket)
-            if real.startswith('http'):
-                try:
-                    cache = ShanZhaSpider._play_cache
-                    cache[token] = (time.time(), real, fallback)
-                    while len(cache) > 200:
-                        cache.pop(next(iter(cache)))
-                except Exception:
-                    pass
-                return {'parse': 0, 'url': real, 'header': {'User-Agent': self.UA}}
-            if fallback.startswith('http'):
-                return {'parse': 1, 'url': fallback, 'header': {'User-Agent': self.UA}}
-        # 取票/解析全失败：不要把 tk:xxx 当 URL 丢给播放器（旧版就是这里出错）
-        return {'parse': 1, 'url': '', 'header': {'User-Agent': self.UA}}
+            if not token:
+                continue
+            # 直链线路：token 本身就是地址，免取票直接播
+            if token.startswith('http') or '.m3u8' in token.lower():
+                return {'parse': 0, 'url': token, 'header': hdr}
+            # 同一集重播/重试：直接用缓存的真实地址，省掉取票+解析两次往返。
+            # m3u8 token 常见 5~10 分钟失效，原来 600s 盲信会让重播拿到死链，
+            # 所以缩短 TTL 且命中时做一次 HEAD 活性校验。
+            ent = ShanZhaSpider._play_cache.get(token)
+            if ent and time.time() - ent[0] < self.PLAY_TTL and str(ent[1]).startswith('http'):
+                # 刚取到的地址（FRESH_TTL 内）几乎不可能已经失效，直接复用：
+                # 同一集连点两次就该秒开。只有「放了一会儿」的地址才做 HEAD 校验，
+                # 这样既不会拿死链糊弄播放器，也不会让重播白白多等 1~2s。
+                if time.time() - ent[0] < ShanZhaSpider.FRESH_TTL or self._uri_alive(ent[1]):
+                    return {'parse': 0, 'url': ent[1], 'header': hdr}
+                ShanZhaSpider._play_cache.pop(token, None)   # 死链：丢掉重新取票
+            ticket = self._ticket(token)
+            if ticket:
+                real, fallback = self._resolve(ticket)
+                if real.startswith('http'):
+                    try:
+                        cache = ShanZhaSpider._play_cache
+                        cache[token] = (time.time(), real, fallback)
+                        while len(cache) > 40:            # 1GB 内存盒子：收紧上限
+                            cache.pop(next(iter(cache)))
+                    except Exception:
+                        pass
+                    return {'parse': 0, 'url': real, 'header': hdr}
+                if fallback.startswith('http'):
+                    return {'parse': 1, 'url': fallback, 'header': hdr}
+        return {'parse': 1, 'url': '', 'header': hdr}
 
 
 # ---- 壳子入口：TVBox / CatVod / FongMi 取模块里的 Spider ----
