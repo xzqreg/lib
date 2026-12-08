@@ -278,6 +278,13 @@ class QidianSpider(BaseSpider):
                 froms.append(line_names.get(sid, '线路%s' % sid))
                 urls.append('#'.join('%s$%s/p/%s-%s-%d.html' % (n, self.host, vid, sid, no)
                                      for no, n in eps))
+            # 4K 线路提前：名字含 4K 的排最前，其余保持原顺序
+            idx4k = [i for i, n in enumerate(froms) if '4k' in n.lower()]
+            idx_rest = [i for i, n in enumerate(froms) if '4k' not in n.lower()]
+            if idx4k and idx4k != [0]:
+                pick = idx4k + idx_rest
+                froms = [froms[i] for i in pick]
+                urls = [urls[i] for i in pick]
             if not froms:
                 return {'list': []}
             vod = {
