@@ -48,7 +48,8 @@ except ImportError:
 
 DEFAULT_CONFIG = {
     "name": "影视大全",
-    "host": "https://www.iysdq1.com",
+    # iysdq1.com 域名已失效（电视直连 DNS 解析失败）；iysdq2.com 为同一站活镜像
+    "host": "https://www.iysdq2.com",
     "api_base": "/",
 
     "endpoints": {
@@ -472,6 +473,17 @@ class JieZiMi:
 #  Spider
 # ═══════════════════════════════════════════════════════════════
 
+class _NullSoup:
+    """bs4 缺失时的空对象：select/select_one 一律返回空，流程照常走完，
+    线路解析落到 _parse_play_list 的 html 正则兜底。"""
+
+    def select_one(self, *args, **kwargs):
+        return None
+
+    def select(self, *args, **kwargs):
+        return []
+
+
 class Spider(BaseSpider):
     realm_name = "轮海·彼岸"
     defense_level = 0
@@ -783,9 +795,8 @@ class Spider(BaseSpider):
                 if m:
                     detail["vod_name"] = DouZiMi.clean_text(m.group(1)).split("_")[0].split("-")[0].strip()
             detail["vod_name"] = detail["vod_name"] or f"视频_{vod_id}"
-            return detail
 
-        soup = BeautifulSoup(html, "html.parser")
+        soup = BeautifulSoup(html, "html.parser") if HAS_BS4 else _NullSoup()
 
         title_tag = soup.select_one("div.this-desc-title")
         if title_tag:
