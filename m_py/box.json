@@ -9,6 +9,15 @@
       "searchable": 0,
       "filterable": 0
     },
+     {
+      "key": "py_奇点[剧]",
+      "name": "奇点[剧].py",
+      "type": 3,
+      "api": "./奇点[剧].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
     {
       "key": "py_iysdq1_spider",
       "name": "iysdq1_spider.py",
