@@ -82,15 +82,6 @@
       "filterable": 1
     },
     {
-      "key": "py_枫叶",
-      "name": "枫叶4K.py",
-      "type": 3,
-      "api": "./枫叶4K.py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1
-    },
-    {
       "key": "py_小柠檬.py",
       "name": "小柠檬",
       "type": 3,
@@ -149,15 +140,6 @@
       "name": "河豚4K[优]",
       "type": 3,
       "api": "./河豚4K[优].py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1
-    },
-    {
-      "key": "py_热播剧",
-      "name": "热播[剧]",
-      "type": 3,
-      "api": "./热播[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
