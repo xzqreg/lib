@@ -19,6 +19,15 @@
       "filterable": 1
     },
     {
+      "key": "py_央视[播]",
+      "name": "央视[播].py",
+      "type": 3,
+      "api": "./央视[播].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
       "key": "py_慕悦时光[优]",
       "name": "慕悦时光[优].py",
       "type": 3,
