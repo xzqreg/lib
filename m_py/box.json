@@ -183,20 +183,8 @@
   ],
   "lives": [
     {
-      "name": "IPTV",
-      "url": "http://192.168.0.100:8767/all.m3u"
-    },
-    {
       "name": "feiyang",
       "url": "http://192.168.0.100:10000/all.m3u"
-    },
-    {
-      "name": "feiyanghy",
-      "url": "http://192.168.0.100:10000/huyayqk.m3u"
-    },
-    {
-      "name": "feiyangbl",
-      "url": "http://192.168.0.100:10000/bililive.m3u"
     }
   ],
   "doh": [
