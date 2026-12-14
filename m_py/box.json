@@ -172,10 +172,10 @@
       "filterable": 1
     },
     {
-      "key": "py_第七影院剧",
-      "name": "第七影院[剧]",
+      "key": "py_瓜子影视[优]",
+      "name": "瓜子影视[优].py",
       "type": 3,
-      "api": "./第七影院[剧].py",
+      "api": "./瓜子影视[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
