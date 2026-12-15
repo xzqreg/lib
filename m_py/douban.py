@@ -1,4 +1,4 @@
-#coding=utf-8
+# -*- coding: utf-8 -*-
 #!/usr/bin/python
 # 以原可用 Douban 脚本为骨架，合并解密自 20260808163114spider_decrypted.jar 的
 # Douban 爬虫逻辑（分类/榜单 tid 与 frodo 接口分支）。保留 TVBox 认可的返回结构。
