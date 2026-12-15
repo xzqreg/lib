@@ -20,16 +20,54 @@ except ImportError:
   def delCache(self, key): return "fail"
 
 
-# ================================================================ 日志 (已禁用文件写入)
-# 只 print 到 stdout, 不写文件. TVBox 一般看不到 stdout, 等于静默.
+# ================================================================ 日志
+# stderr 直写 + 可写目录落盘（电视上 adb pull 诊断用）
+_LOG_PATH = None
+_LOG_FH = None
+_LOG_LOCK = threading.Lock()
+
+def _log_open():
+ global _LOG_PATH, _LOG_FH
+ if _LOG_FH is not None:
+  return
+ import tempfile
+ candidates = [
+  '/data/data/com.fongmi.android.tv/files/ysp.log',
+  '/data/data/com.fongmi.android.tv/cache/ysp.log',
+  '/sdcard/ysp.log',
+  '/tmp/ysp.log',
+ ]
+ try:
+  candidates.append(os.path.join(os.getcwd(), 'ysp.log'))
+ except Exception:
+  pass
+ try:
+  candidates.append(os.path.join(tempfile.gettempdir(), 'ysp.log'))
+ except Exception:
+  pass
+ for p in candidates:
+  try:
+   os.makedirs(os.path.dirname(p), exist_ok=True)
+   _LOG_FH = open(p, 'a', encoding='utf-8', buffering=1)
+   _LOG_PATH = p
+   _log('=== 日志文件: %s ===' % p)
+   return
+  except Exception:
+   continue
+ _LOG_PATH = ''
 
 def _log(msg):
- # 注意：这里不能直接用 print(flush=True)——daemon 刷新线程在解释器 shutdown
- # 阶段持有 stdout 缓冲锁时，主线程退出会触发 native crash
- # (_enter_buffered_busy / segfault，本地 python3 实测复现)。
- # 改用 os.write(2, ...) 直写 stderr：原子写、不经过 BufferedWriter 缓冲锁。
  try:
   os.write(2, ('[ysp] %s\n' % msg).encode('utf-8', 'replace'))
+ except Exception:
+  pass
+ try:
+  if _LOG_FH is None:
+   _log_open()
+  if _LOG_FH is not None:
+   with _LOG_LOCK:
+    _LOG_FH.write('[%s] %s\n' % (time.strftime('%H:%M:%S'), msg))
+    _LOG_FH.flush()
  except Exception:
   pass
 
@@ -3441,6 +3479,7 @@ def _jce_refresh(ch):
  _native_throttle()
  m3u8_url = jce_timeshift_url(ch.pid, ch.sid, now - WINDOW, now, ch.defn)
  st, body, _ = _http('GET', m3u8_url, {'User-Agent': UA}, None, HTTP_TIMEOUT)
+ _log('jce_refresh: slug=%s HTTP %d %d bytes' % (ch.slug, st, len(body or b'')))
  if st < 200 or st >= 300:
   raise RuntimeError('jce playlist HTTP %d' % st)
  text = body.decode('utf-8', 'replace')
@@ -3452,6 +3491,7 @@ def _jce_refresh(ch):
 
 def _bk_refresh(ch):
  ch.headers = {'User-Agent': UA, 'Referer': 'https://live.cctv.cn/'}
+ _log('bk_refresh: slug=%s sid=%s pid=%s' % (ch.slug, ch.sid, ch.pid))
  last_err = ''
  bk_key = (ch.sid, ch.pid, ch.defn)
  now0 = time.time()
@@ -3734,6 +3774,7 @@ def _pick_variant(text, final, headers):
 def _cast_refresh(ch):
  """源2：设备投屏（模拟电视接收端，签名换高码流）。"""
  base = _base_slug(ch.slug)
+ _log('cast_refresh: slug=%s base=%s' % (ch.slug, base))
  try:
   if CAST.zap_debounced(base):
    _log('[%s] 换台防抖: 先出1080p, 停留后自动升码率' % base)
@@ -4463,6 +4504,8 @@ class Spider(BaseSpider):
             query = {}
             for key, value in param.items():
                 query[str(key)] = _one(value)
+            _log('localProxy: type=%s slug=%s seq=%s' % (
+                query.get('type',''), query.get('slug', query.get('id','')), query.get('seq','')))
             kind = query.get("type", "")
             if kind == "diag":
                 return [200, "text/plain; charset=utf-8",
@@ -4642,6 +4685,8 @@ class Spider(BaseSpider):
                                 """
         ch.last_access = time.time()
         candidates = [ch]
+        _log('_playlist: slug=%s mode=%s ready=%s native_dead=%s castable=%s'
+            % (ch.slug, ch.mode, bool(ch.order), ch.native_dead, ch.castable))
         with ch.lock:
             ready = bool(ch.order)
         if not ready:
@@ -4885,6 +4930,7 @@ class Spider(BaseSpider):
         if ch.seg403_streak:
             with ch.lock:
                 ch.seg403_streak = 0
+        _log('chunk ok slug=%s seq=%s %d bytes' % (ch.slug, seq, len(body)))
         TS_CACHE.put(url, body)
         TS_CACHE.put(key, body)   # 按 key 双写：换新签名后播放器重复拖动也能命中
         return [200, "video/mp2t", body, {"Cache-Control": "no-cache, no-store"}]
@@ -4969,6 +5015,7 @@ class Spider(BaseSpider):
             base = (self.getProxyUrl() or "").strip()
         except Exception:
             base = ""
+        _log('_purl: getProxyUrl=%s kw=%s' % (base[:60] if base else '(empty)', kw))
         if not base:
             return ""
         sep = "&" if "?" in base else "?"
@@ -4993,11 +5040,14 @@ class Spider(BaseSpider):
     def _logo(self, slug, name=""):
         fn = LOGO_FILES.get(slug)
         if not fn:
+            _log('_logo: no logo file for %s' % slug)
             return ""
         direct = LOGO_BASE + urllib.parse.quote(fn)
         if self.logo_mode != "proxy":
+            _log('_logo: direct %s' % direct)
             return direct
         proxied = self._purl(type="logo", slug=slug)
+        _log('_logo: slug=%s proxied=%s direct=%s' % (slug, bool(proxied), direct[:50]))
         return proxied or direct or ""
 
 
@@ -5108,6 +5158,7 @@ class Spider(BaseSpider):
     def playerContent(self, flag='', id='', vipFlags=None):
         url = str(id or '')
         if not url:
+            _log('playerContent: empty id')
             return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
         # TVBox 传过来的 id 形如：直播$cctv1 / 直播$cctv1.m3u8 / cctv1
         target = url
@@ -5115,19 +5166,23 @@ class Spider(BaseSpider):
             target = target.split('$', 1)[1]
         target = target.strip()
         if not target or target == '直播':
+            _log('playerContent: invalid target %s' % target)
             return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
         slug = target.split('/')[-1].replace('.m3u8', '').strip()
         ch = CHANNEL_STATE.get(slug)
         if ch is None:
+            _log('playerContent: unknown slug %s' % slug)
             return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
         # 走 localProxy 自有频道入口：代理生成滚动播放列表，
         # 分片 URI 全是代理地址，播放器怎么拼都不会错
         proxied = self._purl(type='m3u8', slug=slug)
+        _log('playerContent: slug=%s proxied=%s' % (slug, proxied[:80] if proxied else '(empty)'))
         if proxied:
             return {'parse': 0, 'playUrl': '', 'url': proxied, 'header': {}}
         # 拿不到代理根地址（本地直跑/老壳）：直连兜底
         try:
             _up = _upstream_url(ch)
+            _log('playerContent: fallback upstream=%s' % (_up[:80] if _up else '(empty)'))
             if _up:
                 return {'parse': 0, 'playUrl': '', 'url': _up, 'header': {}}
         except Exception:
