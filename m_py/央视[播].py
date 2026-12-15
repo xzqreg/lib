@@ -4314,7 +4314,9 @@ def _upstream_url(ch):
   try:
    if mode == 'bk':
     urls = bk_playurls(ch.sid, ch.pid, ch.defn)
+    _log('upstream bk: slug=%s urls=%d' % (ch.slug, len(urls)))
     for u in urls:
+     _log('upstream bk: %s signed=%s' % (u[:60], _needs_signed_headers(_url_host(u))))
      if u and not _needs_signed_headers(_url_host(u)):
       return u
    else:
@@ -4512,6 +4514,18 @@ class Spider(BaseSpider):
                     self._diag(query.get("slug"), query.get("mode"))]
             if kind == "logo":
                 return self._logo_bytes(query.get("slug", ""))
+            if kind == "img":
+                # 壳端图片加载器：type=img&url=xxx
+                img_url = urllib.parse.unquote(query.get("url") or "")
+                if not img_url:
+                    return [400, "text/plain; charset=utf-8", "央视频: 缺少 url"]
+                try:
+                    st, body, _ = _http('GET', img_url, {'User-Agent': UA, 'Referer': 'https://live.cctv.cn/'}, None, 8)
+                    if st >= 200 and st < 300 and body[:4] == b'\x89PNG':
+                        return [200, "image/png", body, {"Cache-Control": "public, max-age=86400"}]
+                except Exception:
+                    pass
+                return [200, "image/png", _LOGO_PLACEHOLDER, {}]
             if kind == "ts" and query.get("slug") and query.get("seq"):
                 # 自有频道分片：type=ts&slug=xxx&seq=N
                 ch = CHANNEL_STATE.get(_canon_slug(query.get("slug")))
@@ -5060,8 +5074,9 @@ class Spider(BaseSpider):
         if self.logo_mode != "proxy":
             _log('_logo: direct %s' % direct)
             return direct
-        proxied = self._purl(type="logo", slug=slug)
-        _log('_logo: slug=%s proxied=%s direct=%s' % (slug, bool(proxied), direct[:50]))
+        # 壳端图片加载器认 type=img&url=xxx 格式
+        proxied = self._purl(type="img", url=direct)
+        _log('_logo: slug=%s proxied=%s' % (slug, bool(proxied)))
         return proxied or direct or ""
 
 
