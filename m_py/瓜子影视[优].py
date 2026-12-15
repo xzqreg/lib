@@ -468,7 +468,6 @@ class Spider(Spider):
         self.media_referer = _DEFAULT_REFERER
         self.filters_url = ""
         self.phone_model = None  # 懒加载: 真机 Build, 拿不到时用写死值
-        self._ua_suffix = None
         self.new_key = ""
         self.old_key = ""
         self._auth_lock = False
@@ -558,21 +557,12 @@ class Spider(Spider):
         self.phone_model = model
         return model
 
-    def _pic_suffix(self):
-        """嗷呜拼在每个 vod_pic 后面的 UA 后缀。"""
-        if self._ua_suffix is None:
-            rel, model, bid = "14", "Redmi K80 Pro", "unknown"
-            try:
-                from java import jclass as _jc
-                b = _jc("android.os.Build")
-                rel = str(b.VERSION.RELEASE)
-                model = str(b.MODEL)
-                bid = str(b.ID)
-            except Exception:
-                pass
-            self._ua_suffix = ("@User-Agent=Dalvik/2.1.0 (Linux; U; Android "
-                               "%s; %s Build/%s)" % (rel, model, bid))
-        return self._ua_suffix
+    def _proxy_pic(self, url):
+        """封面走壳的本地代理，由 Python 下载（安卓4直连图床常失败）。"""
+        url = str(url or "").strip()
+        if not url or "://" not in url:
+            return url
+        return "proxy://do=py&type=img&url=" + urllib.parse.quote(url, safe="")
 
     def _make_device(self):
         """嗷呜设备派生: new_key=SHA1(毫秒时间戳+android_id)大写;
@@ -839,8 +829,7 @@ class Spider(Spider):
             return None
         name = obj.get("c_name") if home else obj.get("vod_name")
         pic = obj.get("c_pic") if home else obj.get("vod_pic")
-        if pic:
-            pic = str(pic) + self._pic_suffix()
+        pic = self._proxy_pic(pic)
         remarks = str(obj.get("new_continue") or "")
         if not remarks:
             # 注意后端字段名拼错成 vod_scroe, 原样用
@@ -1022,8 +1011,7 @@ class Spider(Spider):
         vod = {
             "vod_id": vod_id,
             "vod_name": str(vi.get("vod_name") or ""),
-            "vod_pic": (str(vi.get("vod_pic") or "") + self._pic_suffix()
-                        if vi.get("vod_pic") else ""),
+            "vod_pic": self._proxy_pic(vi.get("vod_pic")),
             "vod_remarks": str(vi.get("new_continue") or ""),
             "vod_year": str(vi.get("vod_year") or vi.get("vod_addtime") or ""),
             "vod_area": str(vi.get("vod_area") or ""),
@@ -1067,3 +1055,35 @@ class Spider(Spider):
 
     def manualVideoCheck(self):
         return False
+
+    def localProxy(self, param):
+        """壳的 proxy://do=py&type=img&url=... 图片代理。"""
+        try:
+            if isinstance(param, dict):
+                params = param
+            else:
+                text = str(param or "").strip()
+                try:
+                    params = json.loads(text)
+                except Exception:
+                    raw = text[len("proxy://"):] if text.startswith("proxy://") else text
+                    params = {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
+                if not isinstance(params, dict):
+                    params = {}
+            url = str(params.get("url") or "").strip()
+            if not url or params.get("type") != "img":
+                return [404, "text/plain", {}, b"bad request"]
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "okhttp/3.12.0",
+                              "Accept": "image/*,*/*;q=0.8"})
+            opener = (_proxy_opener(self.proxy_str) if self.proxy_str
+                      else _doh_opener())
+            with opener.open(req, timeout=30) as resp:
+                body = resp.read()
+                ctype = resp.headers.get("Content-Type") or "image/jpeg"
+            if not body:
+                return [404, "text/plain", {}, b"empty"]
+            return [200, ctype, {}, body]
+        except Exception as e:
+            _gz_log("img proxy fail: %s" % str(e)[:150])
+            return [404, "text/plain", {}, b"img fail"]
