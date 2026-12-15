@@ -5207,27 +5207,20 @@ class Spider(BaseSpider):
         # 分片 URI 全是代理地址，播放器怎么拼都不会错
         # 安卓4播放器不认代理 URL 当分片，直接给 CDN 直连 m3u8
         try:
-            # 用 _BK_URL_CACHE 里验证过的 URL（_bk_refresh 已拉过 m3u8），
-            # 不调 _upstream_url（它会拿新 URL，CDN 可能 403）
-            _up = ''
-            hit = _BK_URL_CACHE.get((ch.sid, ch.pid, ch.defn))
-            if hit and hit[0]:
-                for u in hit[0]:
-                    if u and not _needs_signed_headers(_url_host(u)):
-                        _up = u
-                        break
-            if not _up:
+            # 走 localProxy 自有频道入口：代理生成滚动播放列表，
+            # 分片 URL 直接用 CDN 原始地址（播放器直连拉取）
+            proxied = self._purl(type='m3u8', slug=slug)
+            _log('playerContent: slug=%s proxied=%s' % (slug, proxied[:80] if proxied else '(empty)'))
+            if proxied:
+                return {'parse': 0, 'playUrl': '', 'url': proxied, 'header': {}}
+            # 拿不到代理根地址：直连兜底
+            try:
                 _up = _upstream_url(ch)
-            _log('playerContent: slug=%s upstream=%s' % (slug, _up[:80] if _up else '(empty)'))
-            if _up:
-                # 走 _ext_media 代理 m3u8：拉上游 m3u8，改写分片 URL 为代理地址
-                proxied = self._purl(type='m3u8', url=_up)
-                _log('playerContent: slug=%s proxied=%s' % (slug, proxied[:80] if proxied else '(empty)'))
-                if proxied:
-                    return {'parse': 0, 'playUrl': '', 'url': proxied, 'header': {}}
-                # 拿不到代理根地址：直连兜底
-                return {'parse': 0, 'playUrl': '', 'url': _up,
-                    'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
+                if _up:
+                    return {'parse': 0, 'playUrl': '', 'url': _up,
+                        'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
+            except Exception:
+                pass
         except Exception as e:
             _log('playerContent: upstream failed: %s' % e)
         return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
