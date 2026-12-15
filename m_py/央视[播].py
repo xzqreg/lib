@@ -4315,7 +4315,7 @@ def _upstream_url(ch):
    if mode == 'bk':
     urls = bk_playurls(ch.sid, ch.pid, ch.defn)
     for u in urls:
-     if u:
+     if u and not _needs_signed_headers(_url_host(u)):
       return u
    else:
     return jce_timeshift_url(ch.pid, ch.sid, now - WINDOW, now, ch.defn)
@@ -5194,7 +5194,8 @@ class Spider(BaseSpider):
             _up = _upstream_url(ch)
             _log('playerContent: slug=%s upstream=%s' % (slug, _up[:80] if _up else '(empty)'))
             if _up:
-                return {'parse': 0, 'playUrl': '', 'url': _up, 'header': {}}
+                return {'parse': 0, 'playUrl': '', 'url': _up,
+                    'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
         except Exception as e:
             _log('playerContent: upstream failed: %s' % e)
         return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
