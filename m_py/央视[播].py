@@ -4593,7 +4593,7 @@ class Spider(BaseSpider):
             return [400, "text/plain; charset=utf-8", "央视频: 缺少 url 参数"]
         referer = urllib.parse.unquote(query.get("referer") or query.get("ref") or "").strip()
         if not referer.startswith("http"):
-            referer = ""
+            referer = "https://live.cctv.cn/"
         headers = {"User-Agent": UA, "Accept": "*/*"}
         if referer:
             headers["Referer"] = referer
@@ -4614,6 +4614,7 @@ class Spider(BaseSpider):
         # kind == "m3u8"：拉上游 m3u8（主表先展开到媒体表）再改写
         try:
             status, raw, _ = _http("GET", url, headers, None, 12)
+            _log('_ext_media m3u8: url=%s HTTP %d %d bytes' % (url[:60], status, len(raw or b'')))
         except Exception as error:
             return [503, "text/plain; charset=utf-8",
                 "央视频: m3u8 暂时错误 %s" % type(error).__name__]
@@ -5209,6 +5210,12 @@ class Spider(BaseSpider):
             _up = _upstream_url(ch)
             _log('playerContent: slug=%s upstream=%s' % (slug, _up[:80] if _up else '(empty)'))
             if _up:
+                # 走 _ext_media 代理 m3u8：拉上游 m3u8，改写分片 URL 为代理地址
+                proxied = self._purl(type='m3u8', url=_up)
+                _log('playerContent: slug=%s proxied=%s' % (slug, proxied[:80] if proxied else '(empty)'))
+                if proxied:
+                    return {'parse': 0, 'playUrl': '', 'url': proxied, 'header': {}}
+                # 拿不到代理根地址：直连兜底
                 return {'parse': 0, 'playUrl': '', 'url': _up,
                     'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
         except Exception as e:
