@@ -115,6 +115,7 @@ def _txnp_extract(html):
         "ts": g(r'window\.playerApiTs = (\d+)'),
         "sign": g(r'window\.playerApiSign = "([0-9a-f]+)"'),
         "pem": _txnp_unescape(g(r'window\.playerRsaPub = "([\s\S]*?)"')),
+        "pid": g(r'window\.playerSessionPid = (\d+)'),
     }
 
 
@@ -134,6 +135,8 @@ def _txnp_parse(session, video_url, main_url, page, route=None):
         "_ts": int(page["ts"]), "_sign": page["sign"],
         "referrer": "", "referrer_state": "missing", "in_iframe": "0",
         "parent_origin": "", "ancestor_origin": "", "entrance": main_url,
+        "load_sequence": 1,
+        "player_session_pid": page.get("pid", ""),
     }
     if route:
         params["route"] = route
@@ -243,10 +246,12 @@ def _resolve_manual(api, play_page_url, timeout=20):
         try:
             r = requests.get(api, headers={"User-Agent": PC_UA}, timeout=timeout)
             _log(f"[manual] attempt={attempt} HTTP {r.status_code} len={len(r.text)}")
-            if len(r.text) < 500:
+            if len(r.text) < 2000:
                 _log(f"[manual] body: {r.text[:200]}")
             try:
                 d = r.json()
+                if d:
+                    _log(f"[manual] json: {str(d)[:200]}")
             except Exception:
                 last_err = "响应非 JSON"
                 _log(f"[manual] 非JSON: {r.text[:80]}")
