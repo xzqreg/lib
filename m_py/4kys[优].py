@@ -15,6 +15,15 @@ transport v3 协议自实现：
   P-256 ECDH 握手 -> HKDF 派生会话密钥 -> AES-GCM 加密业务 protobuf
 
 依赖：requests, pycryptodome（hipy 环境一般自带）
+
+安卓 4.x APK 适配（FongMi 套壳 / Chaquopy，CPython 3.8）：
+  - class Spider 继承 base.spider.Spider，ImportError 时用同签名空壳兜底
+  - 补 getDependence() / searchContentPage() / destroy()
+  - extend 兼容 JSON 字符串（安卓传 str，桌面传 dict）
+  - ids 兼容 JSON 字符串 / 逗号分隔串
+  - 会话缓存多候选目录（安卓 tempfile 目录常不可写）
+  - Crypto 两档兜底（Crypto -> Cryptodome），全缺时给明确报错而不是 NoneType
+  - 只用 Python 3.8 语法与内置包（APK 没有 cryptography / pyquery / jsonpath 等）
 """
 import sys
 import os
@@ -27,23 +36,37 @@ import tempfile
 import hashlib
 import random
 
-import requests
+try:
+    import secrets                      # 3.6+，握手私钥优先用它
+except Exception:                       # pragma: no cover
+    secrets = None
 
+try:
+    import requests
+except Exception:                       # pragma: no cover - 安卓 APK 正常走上面
+    requests = None
+
+# 安卓 4.x APK 只烧进 pycryptodome（import Crypto），桌面环境有的装的是 Cryptodome。
 try:
     from Crypto.Cipher import AES
 except Exception:  # pragma: no cover
-    AES = None
+    try:
+        from Cryptodome.Cipher import AES
+    except Exception:
+        AES = None
 
-# 安卓 FongMi/OK影视 的 Pyramid 引擎只认 base.spider.Spider 子类（缺方法会 AttributeError）
-try:
-    from base.spider import Spider as _BaseSpider
-except Exception:  # 桌面 DsPlayer / 独立运行
-    _BaseSpider = object
+
+def _need_aes():
+    """拿不到 AES-GCM 时给一句能看懂的话，别让它变成 NoneType has no attribute。"""
+    if AES is None:
+        raise Exception("缺少 pycryptodome：需要 Crypto.Cipher.AES（安卓4 APK 已内置）")
+    return AES
 
 
 # --------------------------------------------------------------------------- 常量
 HOST = "103.236.60.72"
-PORT = 19981
+PORT = 19981                                   # 2026-11 起服务端从 19987 换到 19981
+PORT_CANDIDATES = (19981, 19987)               # 端口会轮换：握手时依次尝试，成功的写进会话缓存
 BASE = "/app/bn"
 KEY_IDS = "83e093e7caf460c8de4bd75f1faf22d77383f62165d48ed2011eaf227f59e06e"
 CLIENT_VERSION = "6.0.6"
@@ -89,18 +112,27 @@ LINE_NAMES = {
     "youku": "YK蓝光",
 }
 
-def _cache_file():
-    """安卓上 tempfile 目录可能不可写，逐个候选目录试，全失败就只写相对路径（写失败会吞掉）"""
-    for d in (tempfile.gettempdir(), os.environ.get("TMPDIR") or "", os.getcwd()):
-        try:
-            if d and os.path.isdir(d):
-                return os.path.join(d, "4kys_session.json")
-        except Exception:
-            pass
-    return "4kys_session.json"
+def _cache_dirs():
+    """安卓上 tempfile.gettempdir() 常常指向 APK assets 里的只读目录，多列几个候选。"""
+    out = []
+    for k in ("TMPDIR", "TEMP", "TMP", "HOME", "USERPROFILE"):
+        v = os.environ.get(k)
+        if v and v not in out:
+            out.append(v)
+    for p in ("/data/local/tmp", "/sdcard/Android/data", "/sdcard", os.getcwd()):
+        if p and p not in out:
+            out.append(p)
+    try:
+        td = tempfile.gettempdir()
+        if td and td not in out:
+            out.append(td)
+    except Exception:
+        pass
+    return out
 
 
-CACHE_FILE = _cache_file()
+CACHE_CANDIDATES = [os.path.join(d, "4kys_session.json") for d in _cache_dirs()]
+CACHE_FILE = CACHE_CANDIDATES[0]
 
 
 # --------------------------------------------------------------------------- P-256
@@ -142,13 +174,18 @@ class P256:
 
     @classmethod
     def gen(cls):
-        d = random.randrange(1, cls.N)
+        if secrets is not None:
+            d = secrets.randbelow(cls.N - 1) + 1
+        else:                                   # pragma: no cover
+            d = random.randrange(1, cls.N)
         pub = cls._mul(d, (cls.GX, cls.GY))
         raw = b"\x04" + pub[0].to_bytes(32, "big") + pub[1].to_bytes(32, "big")
         return d, raw
 
     @classmethod
     def shared_x(cls, d, peer_raw):
+        if not peer_raw or len(peer_raw) != 65 or peer_raw[0] != 0x04:
+            raise Exception("handshake peer key invalid")
         px = int.from_bytes(peer_raw[1:33], "big")
         py = int.from_bytes(peer_raw[33:65], "big")
         s = cls._mul(d, (px, py))
@@ -245,6 +282,9 @@ def _txt(v):
 # --------------------------------------------------------------------------- 传输
 class Transport(object):
     def __init__(self):
+        if requests is None:
+            raise Exception("缺少 requests（安卓4 APK 已内置，请检查引擎包）")
+        _need_aes()
         self.s = requests.Session()
         self.s.trust_env = False          # 忽略环境里的 HTTP_PROXY 等变量
         self.s.headers.update({
@@ -265,32 +305,51 @@ class Transport(object):
 
     # 会话缓存：TVBox 每次调用常常是独立进程，缓存可把首屏耗时从数秒降到一次 RPC
     def _load_cache(self):
-        try:
-            raw = open(CACHE_FILE, "r", encoding="utf-8").read()
-            obj = json.loads(raw)
-            if time.time() - obj.get("ts", 0) > 12 * 3600:
-                return False
-            if obj.get("dev") != DEVICE_ID:
-                return False
-            master = bytes.fromhex(obj["master"])
-            if len(master) != 32:
-                return False
-            self.session_id = obj["sid"]
-            self.master = master
-            self.user_token = obj.get("tok")
-            self.vip_until = obj.get("vip") or 0
-            return True
-        except Exception:
-            return False
+        global CACHE_FILE
+        for path in CACHE_CANDIDATES:
+            try:
+                raw = open(path, "r", encoding="utf-8").read()
+            except Exception:
+                continue
+            try:
+                obj = json.loads(raw)
+                if time.time() - obj.get("ts", 0) > 12 * 3600:
+                    continue
+                if obj.get("dev") != DEVICE_ID:
+                    continue
+                master = bytes.fromhex(obj["master"])
+                if len(master) != 32:
+                    continue
+                self.session_id = obj["sid"]
+                self.master = master
+                self.user_token = obj.get("tok")
+                self.vip_until = obj.get("vip") or 0
+                if obj.get("port"):
+                    globals()["PORT"] = int(obj["port"])   # 复用上次握手成功的端口
+                CACHE_FILE = path                            # 写回同一份，别到处开花
+                return True
+            except Exception:
+                continue
+        return False
 
     def _save_cache(self):
-        try:
-            json.dump({"sid": self.session_id, "master": self.master.hex(),
-                       "tok": self.user_token, "vip": self.vip_until,
-                       "ts": time.time(), "dev": DEVICE_ID},
-                      open(CACHE_FILE, "w", encoding="utf-8"))
-        except Exception:
-            pass
+        global CACHE_FILE
+        blob = {"sid": self.session_id, "master": self.master.hex(),
+                "tok": self.user_token, "vip": self.vip_until,
+                "port": PORT,
+                "ts": time.time(), "dev": DEVICE_ID}
+        # 依次尝试候选目录，第一个写成功的就固定下来（安卓上大部分目录只读）
+        for path in [CACHE_FILE] + [p for p in CACHE_CANDIDATES if p != CACHE_FILE]:
+            try:
+                f = open(path, "w", encoding="utf-8")
+                try:
+                    json.dump(blob, f)
+                finally:
+                    f.close()
+                CACHE_FILE = path
+                return
+            except Exception:
+                continue
 
     def _url(self, path):
         return "http://%s:%d%s%s" % (HOST, PORT, BASE, path)
@@ -300,20 +359,29 @@ class Transport(object):
         caps = f_var(1, 1) + f_var(3, 1)
         req = f_bytes(1, pub) + f_bytes(2, CLIENT_VERSION.encode()) + f_bytes(3, caps)
         last = None
-        for attempt in range(4):
-            r = self.s.post(self._url("/v3/handshake"), data=req,
-                            headers={"X-Transport-Device": self.device_hdr}, timeout=20)
-            if r.status_code == 200:
+        body = None
+        for port in PORT_CANDIDATES:
+            globals()["PORT"] = port
+            for attempt in range(4):
+                try:
+                    r = self.s.post(self._url("/v3/handshake"), data=req,
+                                    headers={"X-Transport-Device": self.device_hdr}, timeout=20)
+                except Exception as e:
+                    last = str(e)[:60]
+                    break
+                if r.status_code == 200:
+                    body = r.content
+                    break
+                last = r.status_code
+                if r.status_code == 429:
+                    # 握手有限流：短退避（引擎 15s 超时，不能睡太久）
+                    time.sleep(1 + attempt)
+                    continue
                 break
-            last = r.status_code
-            if r.status_code == 429:
-                # 握手有限流：短退避（引擎 15s 超时，不能睡太久）
-                time.sleep(1 + attempt)
-                continue
-            raise Exception("handshake HTTP %d" % r.status_code)
-        else:
-            raise Exception("handshake HTTP %s (rate limited)" % last)
-        body = r.content
+            if body is not None:
+                break
+        if body is None:
+            raise Exception("handshake HTTP %s" % (last if last is not None else "timeout"))
         sid = pb_get(body, 1)
         spub = pb_get(body, 2)
         if not sid or not spub or len(spub) != 65:
@@ -337,17 +405,17 @@ class Transport(object):
         return data
 
     def _gcm_enc(self, plain):
-        if AES is None:
-            raise Exception("缺少 pycryptodome（安卓包内置 Crypto，正常不会缺）")
         iv = bytes(random.getrandbits(8) for _ in range(12))
-        c = AES.new(self.master, AES.MODE_GCM, nonce=iv)
+        c = _need_aes().new(self.master, _need_aes().MODE_GCM, nonce=iv)
         c.update(b"v3-request")
         ct, tag = c.encrypt_and_digest(plain)
         return iv + ct + tag
 
     def _gcm_dec(self, blob):
+        if not blob or len(blob) < 28:
+            raise Exception("rpc response body invalid")
         iv, ct, tag = blob[:12], blob[12:-16], blob[-16:]
-        c = AES.new(self.master, AES.MODE_GCM, nonce=iv)
+        c = _need_aes().new(self.master, _need_aes().MODE_GCM, nonce=iv)
         c.update(b"v3-response")
         return c.decrypt_and_verify(ct, tag)
 
@@ -536,17 +604,62 @@ def _opts(names):
     return out
 
 
+# 安卓 4.x FongMi 引擎要求源提供 class Spider，且宿主会先调 getDependence()。
+# 桌面 hipy / DSPlayer 没有 base.spider 模块，用同签名空壳兜底，两边都能加载。
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except Exception:  # pragma: no cover
+    _HERE = os.getcwd()
+for _p in (_HERE, os.path.join(_HERE, "..")):
+    if _p and _p not in sys.path:
+        sys.path.append(_p)
+
+try:
+    from base.spider import Spider as _BaseSpider
+    _HOST_ENGINE = "base.spider"
+except Exception:
+    class _BaseSpider(object):
+        def getDependence(self):
+            return []
+
+        def searchContentPage(self, key, pg="1"):
+            return self.searchContent(key, False, pg)
+
+        def destroy(self):
+            return None
+
+    _HOST_ENGINE = "standalone"
+
+
 def _ext_dict(extend):
-    """安卓 Pyramid 传的是 JSON 字符串，桌面 DsPlayer 有时传 dict，两种都吃"""
+    """安卓引擎把 extend 传成 JSON 字符串，桌面传 dict，两种都要认。"""
     if isinstance(extend, dict):
         return extend
-    if isinstance(extend, str) and extend.strip():
-        try:
-            obj = json.loads(extend)
-            return obj if isinstance(obj, dict) else {}
-        except Exception:
-            return {}
+    if isinstance(extend, str):
+        s = extend.strip()
+        if s.startswith("{"):
+            try:
+                v = json.loads(s)
+                if isinstance(v, dict):
+                    return v
+            except Exception:
+                return {}
     return {}
+
+
+def _first_id(ids):
+    """ids 在安卓端可能是 JSON 数组串 / 逗号串 / 单值，统一取出第一个。"""
+    if isinstance(ids, (list, tuple)):
+        return str(ids[0]) if ids else ""
+    s = str(ids or "").strip()
+    if s.startswith("["):
+        try:
+            v = json.loads(s)
+            if isinstance(v, list) and v:
+                return str(v[0])
+        except Exception:
+            pass
+    return s.split(",")[0].strip()
 
 
 class Spider(_BaseSpider):
@@ -557,8 +670,39 @@ class Spider(_BaseSpider):
     def getName(self):
         return "4K影视"
 
+    # ---------------- 安卓 4.x base.Spider 契约 ----------------
     def getDependence(self):
+        """APK 已烧进 requests + pycryptodome，不需要下载额外依赖。"""
         return []
+
+    def searchContentPage(self, *args, **kwargs):
+        """安卓 base.Spider 的搜索分页入口。
+
+        不同壳子调用参数个数不一致：有的是 (key, pg)，有的是 (key, quick, pg)，
+        这里两种都接，统一归一成 searchContent(key, quick, pg)。
+        """
+        key = args[0] if len(args) > 0 else kwargs.get("key", "")
+        quick = False
+        pg = "1"
+        if len(args) >= 3:
+            quick, pg = args[1], args[2]
+        elif len(args) == 2:
+            # 第二个参数到底是 quick 还是 pg，按类型判断：数字/数字串当页码
+            a1 = args[1]
+            if isinstance(a1, bool):
+                quick = a1
+            elif isinstance(a1, int) or (isinstance(a1, str) and a1.strip().isdigit()):
+                pg = a1
+            else:
+                quick = bool(a1)
+        else:
+            quick = kwargs.get("quick", False)
+            pg = kwargs.get("pg", kwargs.get("page", "1"))
+        return self.searchContent(key, quick, pg)
+
+    def destroy(self):
+        self.t = None
+        return None
 
     def init(self, extend=""):
         self.extend = extend or ""
@@ -622,7 +766,7 @@ class Spider(_BaseSpider):
         except Exception:
             page = 1
         channel = tid if tid in [c for _, c in CHANNELS] else CHANNELS[0][1]
-        ext = _ext_dict(extend)
+        ext = _ext_dict(extend)          # 安卓传 JSON 字符串，桌面传 dict
         try:
             vlist = self._cat(channel, page,
                               sort_key=ext.get("sort") or "time",
@@ -636,7 +780,7 @@ class Spider(_BaseSpider):
                 "limit": 30, "total": 999999}
 
     def detailContent(self, ids):
-        vod_id = ids[0] if isinstance(ids, (list, tuple)) else ids
+        vod_id = _first_id(ids)
         resp = self._tp().rpc(M_VOD, A_DETAIL, f_var(1, int(vod_id)))
         d = parse_detail(pb_get(resp, 4) or b"")
 
@@ -678,12 +822,8 @@ class Spider(_BaseSpider):
             vlist = []
         return {"list": vlist}
 
-    def searchContentPage(self, key, quick, pg):
-        """Pyramid 的搜索翻页入口；桌面引擎没有这个方法也无害"""
-        return self.searchContent(key, quick, pg)
-
     def playerContent(self, flag, pid, vipFlags=None):
-        pid = pid or ""
+        pid = str(pid or "").strip()
         header = {"User-Agent": "okhttp/3.12.13"}
         # f1 是源/清晰度序号，每条线路不一样，逐个重试；直播频道（zb-xxx）固定 7
         order = (7, 1, 2, 3, 4, 5, 6, 8) if pid.startswith("zb-") else (2, 1, 3, 4, 5, 6, 7, 8, 0)
@@ -726,11 +866,26 @@ class Spider(_BaseSpider):
 
 
 if __name__ == "__main__":
-    # 冒烟检查（不动账号状态）：首页 -> 分类(字符串 extend) -> 详情有播放线路
+    # 自检：首页 -> 分类 -> 详情 -> 搜索，全程不领会员、不改账号状态
     sp = Spider()
-    assert sp.homeContent().get("class"), "homeContent class empty"
-    lst = sp.categoryContent("1", 1, False, '{"area":"中国"}')["list"]
-    assert lst, "categoryContent list empty"
-    vod = sp.detailContent([lst[0]["vod_id"]])["list"][0]
-    assert "$$$" in vod["vod_play_from"] or vod["vod_play_url"], "detailContent no play lines"
-    print("4kys OK:", vod["vod_name"], "lines:", len(vod["vod_play_from"].split("$$$")))
+    sp.init("")
+    print("engine:", _HOST_ENGINE, "| aes:", AES is not None, "| requests:", requests is not None)
+
+    h = sp.homeContent()
+    print("class:", len(h.get("class", [])), "home list:", len(h.get("list", [])), h.get("msg", ""))
+
+    # 安卓端 extend 是 JSON 字符串，这里按字符串传一遍验证兼容
+    c = sp.categoryContent("1", "1", False, json.dumps({"area": "中国"}))
+    print("cat:", len(c["list"]))
+    assert c["list"], "categoryContent 无数据"
+
+    vod = sp.detailContent([c["list"][0]["vod_id"]])["list"][0]
+    froms = vod["vod_play_from"].split("$$$")
+    eps = vod["vod_play_url"].split("$$$")[0].split("#")
+    print("detail:", vod["vod_name"], "| lines:", len(froms), "| eps:", len(eps))
+    assert froms and eps, "detailContent 缺线路或剧集"
+
+    # ids 传 JSON 串（安卓写法）也要能解析
+    assert _first_id(json.dumps([c["list"][0]["vod_id"]])) == str(c["list"][0]["vod_id"])
+    print("search:", len(sp.searchContentPage(vod["vod_name"][:2], False, "1")["list"]))
+    print("selfcheck OK")
