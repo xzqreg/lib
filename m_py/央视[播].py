@@ -1,4 +1,4 @@
-# coding: utf-8
+# coding: utf-81
 """@header({ searchable: 1, filterable: 1, quickSearch: 1,
  title: "央视频直播", lang: "hipy" })
 """
