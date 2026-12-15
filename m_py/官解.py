@@ -99,6 +99,7 @@ def _txnp_parse(session, video_url, main_url, page, route=None):
         from Crypto.Cipher import PKCS1_OAEP, AES
         from Crypto.Hash import SHA1
     except ImportError:
+        print("[txnp] Crypto import failed")
         return ""
 
     nonce = os.urandom(16).hex()
@@ -152,11 +153,12 @@ def txnp_resolve(session, page_url, route=None):
             page = _txnp_extract(r.text)
             if page["session"] and page["pem"]:
                 break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[txnp] page fetch fail attempt={attempt}: {type(e).__name__}: {str(e)[:80]}")
         page = None
         time.sleep(1)
     if not page:
+        print(f"[txnp] page extract failed, session={'yes' if page and page.get('session') else 'no'}")
         return ""
     # 指定线路优先，失败再试其余（4K → 4K2 → 默认）
     routes = [route] if route else [None]
@@ -164,11 +166,13 @@ def txnp_resolve(session, page_url, route=None):
     for r in routes:
         try:
             url = _txnp_parse(session, page_url, main_url, page, r)
-        except Exception:
+        except Exception as e:
+            print(f"[txnp] parse fail route={r}: {type(e).__name__}: {str(e)[:80]}")
             url = ""
         if url:
             TXNP_CACHE[key] = (time.time(), url)
             return url
+    print(f"[txnp] all routes failed for {page_url[:60]}")
     return ""
 
 
