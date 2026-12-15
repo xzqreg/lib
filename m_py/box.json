@@ -9,7 +9,7 @@
       "searchable": 0,
       "filterable": 0
     },
-     {
+    {
       "key": "py_奇点[剧]",
       "name": "奇点[剧].py",
       "type": 3,
@@ -172,10 +172,10 @@
       "filterable": 1
     },
     {
-      "key": "py_瓜子影视[优]",
-      "name": "瓜子影视[优].py",
+      "key": "py_瓜子影视[剧]",
+      "name": "瓜子影视[剧].py",
       "type": 3,
-      "api": "./瓜子影视[优].py",
+      "api": "./瓜子影视[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
