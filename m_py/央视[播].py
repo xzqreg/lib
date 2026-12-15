@@ -4756,8 +4756,7 @@ class Spider(BaseSpider):
         out = ["#EXTM3U", "#EXT-X-VERSION:3",
             "#EXT-X-TARGETDURATION:%d" % target,
             "#EXT-X-MEDIA-SEQUENCE:%d" % window[0][0],
-            "#EXT-X-DISCONTINUITY-SEQUENCE:0",
-            "#EXT-X-START:TIME-OFFSET=-15.0"]
+            "#EXT-X-DISCONTINUITY-SEQUENCE:0"]
         ended = False
         for seq, dur, pdt, _url in window:
             if catchup:
