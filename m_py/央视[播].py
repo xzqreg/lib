@@ -4768,7 +4768,8 @@ class Spider(BaseSpider):
             if pdt:
                 out.append("#EXT-X-PROGRAM-DATE-TIME:" + pdt)
             out.append("#EXTINF:%.3f," % dur)
-            out.append(self._purl(type='ts', slug=ch.slug, seq=seq))
+            # 分片直接用 CDN 原始地址，安卓4播放器能直连拉取
+            out.append(_url)
         if catchup and ended:
             out.append("#EXT-X-ENDLIST")
         body = "\n".join(out) + "\n"
