@@ -388,8 +388,7 @@ class TxAdapter:
         ("5", "少儿"), ("6", "纪录片"), ("7", "短剧"),
     ]
     HOSTS = [
-        "http://cj.tianwe.cn",
-        "http://tianwei.qzz.io",
+        "https://cj.tianwe.cn",
     ]
     _best_host = None
     _best_host_ts = 0
@@ -449,18 +448,18 @@ class TxAdapter:
 
     def category(self, cid, pg, ext=None):
         ext = ext or {}
-        path = (f"/api.php/provide/vod/?ac=detail&from=qq&t={cid}&pg={pg}"
+        path = (f"/TWapi.php/provide/vod/?ac=detail&from=qq&t={cid}&pg={pg}"
                 f"&year={ext.get('year', '')}"
                 f"&area={ext.get('area', '')}"
                 f"&by={ext.get('by', '')}")
         return self._req(path).get("list", [])
 
     def detail(self, vid):
-        lst = self._req(f"/api.php/provide/vod/?ac=detail&ids={vid}").get("list", [])
+        lst = self._req(f"/TWapi.php/provide/vod/?ac=detail&ids={vid}").get("list", [])
         return lst[0] if lst else {}
 
     def search(self, key, pg):
-        path = f"/api.php/provide/vod/?ac=detail&wd={quote(key)}&pg={pg}"
+        path = f"/TWapi.php/provide/vod/?ac=detail&wd={quote(key)}&pg={pg}"
         return self._req(path).get("list", [])
 
     def get_filter_objects(self, cid):
