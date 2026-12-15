@@ -4783,8 +4783,8 @@ class Spider(BaseSpider):
             if pdt:
                 out.append("#EXT-X-PROGRAM-DATE-TIME:" + pdt)
             out.append("#EXTINF:%.3f," % dur)
-            # 分片走 localProxy 代理地址
-            out.append(self._purl(type='ts', slug=ch.slug, seq=seq))
+            # 分片走 localProxy 代理地址（原始格式）
+            out.append(self._purl(slug=ch.slug, seq=seq))
         if catchup and ended:
             out.append("#EXT-X-ENDLIST")
         body = "\n".join(out) + "\n"
