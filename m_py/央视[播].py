@@ -5189,18 +5189,14 @@ class Spider(BaseSpider):
             return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
         # 走 localProxy 自有频道入口：代理生成滚动播放列表，
         # 分片 URI 全是代理地址，播放器怎么拼都不会错
-        proxied = self._purl(type='m3u8', slug=slug)
-        _log('playerContent: slug=%s proxied=%s' % (slug, proxied[:80] if proxied else '(empty)'))
-        if proxied:
-            return {'parse': 0, 'playUrl': '', 'url': proxied, 'header': {}}
-        # 拿不到代理根地址（本地直跑/老壳）：直连兜底
+        # 安卓4播放器不认代理 URL 当分片，直接给 CDN 直连 m3u8
         try:
             _up = _upstream_url(ch)
-            _log('playerContent: fallback upstream=%s' % (_up[:80] if _up else '(empty)'))
+            _log('playerContent: slug=%s upstream=%s' % (slug, _up[:80] if _up else '(empty)'))
             if _up:
                 return {'parse': 0, 'playUrl': '', 'url': _up, 'header': {}}
-        except Exception:
-            pass
+        except Exception as e:
+            _log('playerContent: upstream failed: %s' % e)
         return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
 
     def _get_playurl(self, slug, sid, pid, defn):
