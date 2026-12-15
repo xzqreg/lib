@@ -5207,7 +5207,17 @@ class Spider(BaseSpider):
         # 分片 URI 全是代理地址，播放器怎么拼都不会错
         # 安卓4播放器不认代理 URL 当分片，直接给 CDN 直连 m3u8
         try:
-            _up = _upstream_url(ch)
+            # 用 _BK_URL_CACHE 里验证过的 URL（_bk_refresh 已拉过 m3u8），
+            # 不调 _upstream_url（它会拿新 URL，CDN 可能 403）
+            _up = ''
+            hit = _BK_URL_CACHE.get((ch.sid, ch.pid, ch.defn))
+            if hit and hit[0]:
+                for u in hit[0]:
+                    if u and not _needs_signed_headers(_url_host(u)):
+                        _up = u
+                        break
+            if not _up:
+                _up = _upstream_url(ch)
             _log('playerContent: slug=%s upstream=%s' % (slug, _up[:80] if _up else '(empty)'))
             if _up:
                 # 走 _ext_media 代理 m3u8：拉上游 m3u8，改写分片 URL 为代理地址
