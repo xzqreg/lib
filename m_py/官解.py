@@ -161,6 +161,7 @@ def _txnp_parse(session, video_url, main_url, page, route=None):
         dec = AES.new(aes_key, AES.MODE_GCM, nonce=buf[:12])
         _log(f"[txnp] AES-GCM decrypt ok")
         data = json.loads(dec.decrypt_and_verify(buf[12:-16], buf[-16:]).decode())
+        _log(f"[txnp] decrypted: {str(data)[:200]}")
     if data.get("code") == 200 and data.get("url"):
         return data["url"]
     return ""
@@ -242,6 +243,8 @@ def _resolve_manual(api, play_page_url, timeout=20):
         try:
             r = requests.get(api, headers={"User-Agent": PC_UA}, timeout=timeout)
             _log(f"[manual] attempt={attempt} HTTP {r.status_code} len={len(r.text)}")
+            if len(r.text) < 500:
+                _log(f"[manual] body: {r.text[:200]}")
             try:
                 d = r.json()
             except Exception:
