@@ -20,56 +20,9 @@ except ImportError:
   def delCache(self, key): return "fail"
 
 
-# ================================================================ 日志
-# stderr 直写 + 可写目录落盘（电视上 adb pull 诊断用）
-_LOG_PATH = None
-_LOG_FH = None
-_LOG_LOCK = threading.Lock()
-
-def _log_open():
- global _LOG_PATH, _LOG_FH
- if _LOG_FH is not None:
-  return
- import tempfile
- candidates = [
-  '/data/data/com.fongmi.android.tv/files/ysp.log',
-  '/data/data/com.fongmi.android.tv/cache/ysp.log',
-  '/sdcard/ysp.log',
-  '/tmp/ysp.log',
- ]
- try:
-  candidates.append(os.path.join(os.getcwd(), 'ysp.log'))
- except Exception:
-  pass
- try:
-  candidates.append(os.path.join(tempfile.gettempdir(), 'ysp.log'))
- except Exception:
-  pass
- for p in candidates:
-  try:
-   os.makedirs(os.path.dirname(p), exist_ok=True)
-   _LOG_FH = open(p, 'a', encoding='utf-8', buffering=1)
-   _LOG_PATH = p
-   _log('=== 日志文件: %s ===' % p)
-   return
-  except Exception:
-   continue
- _LOG_PATH = ''
-
+# ================================================================ 日志 (已禁用)
 def _log(msg):
- try:
-  os.write(2, ('[ysp] %s\n' % msg).encode('utf-8', 'replace'))
- except Exception:
-  pass
- try:
-  if _LOG_FH is None:
-   _log_open()
-  if _LOG_FH is not None:
-   with _LOG_LOCK:
-    _LOG_FH.write('[%s] %s\n' % (time.strftime('%H:%M:%S'), msg))
-    _LOG_FH.flush()
- except Exception:
-  pass
+ pass
 
 
 def format_remarks(brand="央视频", meta=""):
@@ -4514,24 +4467,6 @@ class Spider(BaseSpider):
                     self._diag(query.get("slug"), query.get("mode"))]
             if kind == "logo":
                 return self._logo_bytes(query.get("slug", ""))
-            if kind == "img":
-                # 壳端图片加载器：type=img&url=xxx
-                img_url = urllib.parse.unquote(query.get("url") or "")
-                if not img_url:
-                    return [400, "text/plain; charset=utf-8", "央视频: 缺少 url"]
-                try:
-                    st, body, _ = _http('GET', img_url, {'User-Agent': UA, 'Referer': 'https://live.cctv.cn/'}, None, 8)
-                    if st >= 200 and st < 300 and body[:4] == b'\x89PNG':
-                        return [200, "image/png", body, {"Cache-Control": "public, max-age=86400"}]
-                except Exception:
-                    pass
-                return [200, "image/png", _LOGO_PLACEHOLDER, {}]
-            if kind == "ts" and query.get("slug") and query.get("seq"):
-                # 自有频道分片：type=ts&slug=xxx&seq=N
-                ch = CHANNEL_STATE.get(_canon_slug(query.get("slug")))
-                if ch is None:
-                    return [404, "text/plain; charset=utf-8", "央视频: 未知频道 " + query.get("slug", "")]
-                return self._chunk(ch, query["seq"])
             if kind in ("m3u8", "ts") and (kind == "ts" or not (query.get("slug") or query.get("id"))):
                 # 外部/点播 m3u8 代理：m3u8 拉回上游并把段/密钥地址改写成代理地址，
                 # 段用 type=ts 二进制回传——否则播放器会把 m3u8 内的相对路径
@@ -5069,15 +5004,11 @@ class Spider(BaseSpider):
     def _logo(self, slug, name=""):
         fn = LOGO_FILES.get(slug)
         if not fn:
-            _log('_logo: no logo file for %s' % slug)
             return ""
         direct = LOGO_BASE + urllib.parse.quote(fn)
         if self.logo_mode != "proxy":
-            _log('_logo: direct %s' % direct)
             return direct
-        # 壳端图片加载器认 type=img&url=xxx 格式
-        proxied = self._purl(type="img", url=direct)
-        _log('_logo: slug=%s proxied=%s' % (slug, bool(proxied)))
+        proxied = self._purl(type="logo", slug=slug)
         return proxied or direct or ""
 
 
