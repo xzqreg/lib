@@ -13,6 +13,32 @@ import threading
 import requests
 from urllib.parse import quote, urljoin
 
+# 日志落盘（电视上 adb pull 诊断用）
+import os as _os
+_LOG_FH = None
+_LOG_PATH = None
+
+def _log(msg):
+    global _LOG_FH, _LOG_PATH
+    try:
+        if _LOG_FH is None:
+            for p in ['/data/data/com.fongmi.android.tv/files/gj.log',
+                     '/data/data/com.fongmi.android.tv/cache/gj.log',
+                     '/sdcard/gj.log', '/tmp/gj.log']:
+                try:
+                    _os.makedirs(_os.path.dirname(p), exist_ok=True)
+                    _LOG_FH = open(p, 'a', encoding='utf-8', buffering=1)
+                    _LOG_PATH = p
+                    break
+                except Exception:
+                    pass
+            if _LOG_FH is None:
+                return
+        _LOG_FH.write('[%s] %s\n' % (time.strftime('%H:%M:%S'), msg))
+        _LOG_FH.flush()
+    except Exception:
+        pass
+
 try:
     import urllib3
     urllib3.disable_warnings()  # lxyy/txnp 均 verify=False，静默 InsecureRequestWarning
@@ -99,7 +125,7 @@ def _txnp_parse(session, video_url, main_url, page, route=None):
         from Crypto.Cipher import PKCS1_OAEP, AES
         from Crypto.Hash import SHA1
     except ImportError:
-        print("[txnp] Crypto import failed")
+        _log("[txnp] Crypto import failed")
         return ""
 
     nonce = os.urandom(16).hex()
@@ -125,12 +151,15 @@ def _txnp_parse(session, video_url, main_url, page, route=None):
         data={"player_session": page["session"], "request_nonce": nonce, "ekey": ekey, "payload": payload},
         headers={"Origin": TXNP_ORIGIN, "Referer": main_url, "User-Agent": PC_UA},
         timeout=20, verify=False)
+    _log(f"[txnp] parse_video HTTP {r.status_code} len={len(r.text)}")
     text = r.text.strip()
     if text.startswith("{"):
         data = json.loads(text)
+        _log(f"[txnp] code={data.get('code')} url={str(data.get('url',''))[:60]}")
     else:
         buf = base64.b64decode(text)
         dec = AES.new(aes_key, AES.MODE_GCM, nonce=buf[:12])
+        _log(f"[txnp] AES-GCM decrypt ok")
         data = json.loads(dec.decrypt_and_verify(buf[12:-16], buf[-16:]).decode())
     if data.get("code") == 200 and data.get("url"):
         return data["url"]
@@ -154,11 +183,11 @@ def txnp_resolve(session, page_url, route=None):
             if page["session"] and page["pem"]:
                 break
         except Exception as e:
-            print(f"[txnp] page fetch fail attempt={attempt}: {type(e).__name__}: {str(e)[:80]}")
+            _log(f"[txnp] page fetch fail attempt={attempt}: {type(e).__name__}: {str(e)[:80]}")
         page = None
         time.sleep(1)
     if not page:
-        print(f"[txnp] page extract failed, session={'yes' if page and page.get('session') else 'no'}")
+        _log(f"[txnp] page extract failed, session={'yes' if page and page.get('session') else 'no'}")
         return ""
     # 指定线路优先，失败再试其余（4K → 4K2 → 默认）
     routes = [route] if route else [None]
@@ -167,12 +196,12 @@ def txnp_resolve(session, page_url, route=None):
         try:
             url = _txnp_parse(session, page_url, main_url, page, r)
         except Exception as e:
-            print(f"[txnp] parse fail route={r}: {type(e).__name__}: {str(e)[:80]}")
+            _log(f"[txnp] parse fail route={r}: {type(e).__name__}: {str(e)[:80]}")
             url = ""
         if url:
             TXNP_CACHE[key] = (time.time(), url)
             return url
-    print(f"[txnp] all routes failed for {page_url[:60]}")
+    _log(f"[txnp] all routes failed for {page_url[:60]}")
     return ""
 
 
@@ -212,14 +241,17 @@ def _resolve_manual(api, play_page_url, timeout=20):
     for attempt in range(2):
         try:
             r = requests.get(api, headers={"User-Agent": PC_UA}, timeout=timeout)
+            _log(f"[manual] attempt={attempt} HTTP {r.status_code} len={len(r.text)}")
             try:
                 d = r.json()
             except Exception:
                 last_err = "响应非 JSON"
+                _log(f"[manual] 非JSON: {r.text[:80]}")
                 m = re.search(r'"(?:url|m3u8|data)"\s*:\s*"(https?://[^"]+)"', r.text)
                 d = {"url": m.group(1)} if m else {}
             if not d:
                 last_err = "空响应"
+                _log(f"[manual] 空响应 attempt={attempt}")
                 continue
             # 兼容扁平 {url} 与嵌套 {data:{url}} 两种结构
             url = d.get("url") or d.get("m3u8") or ""
@@ -228,7 +260,9 @@ def _resolve_manual(api, play_page_url, timeout=20):
             if url and str(url).startswith("http"):
                 return url
             last_err = "无 url 字段"
+            _log(f"[manual] 无url attempt={attempt} resp={str(d)[:100]}")
         except Exception as e:
+            _log(f"[manual] exc attempt={attempt}: {type(e).__name__}: {str(e)[:80]}")
             last_err = str(e)[:80]
         if attempt == 0:
             time.sleep(1.0)
@@ -266,18 +300,23 @@ def lxyy_resolve(page_url, code="qq", iface=""):
                 timeout=15, verify=False)
             try:
                 data = r.json()
+                _log(f"[lxyy] HTTP {r.status_code} success={data.get('success')} url={str(data.get('url',''))[:60]}")
             except Exception:
                 # 运行时拿到的可能不是 JSON（拦截页/编码异常）：留原文头用于排查
                 snippet = (r.text or "")[:60].replace("\n", " ")
+                _log(f"[lxyy] 非JSON: {snippet}")
                 _LXYY_LAST_ERR = f"非JSON响应(HTTP {r.status_code}): {snippet}"
                 continue
             if data.get("success") and data.get("url"):
                 if _is_real_media(data["url"]):
                     return data["url"]
                 last = "返回的是播放器网页地址，非视频流"
+                _log(f"[lxyy] 非真媒体: {data.get('url','')[:60]}")
             else:
                 last = data.get("msg") or ""
+                _log(f"[lxyy] 失败: {last}")
         except Exception as e:
+            _log(f"[lxyy] exc: {type(e).__name__}: {str(e)[:80]}")
             last = f"请求失败: {type(e).__name__}"
     _LXYY_LAST_ERR = last or "未知原因"
     return ""
@@ -955,7 +994,7 @@ class Spider(BaseSpider):
             items = adapter.category(cid, pg_num, ext)
             videos += self._map_items(site, items)
         except Exception as e:
-            print(f"[{site}] categoryContent 异常: {e}")
+            _log(f"[{site}] categoryContent 异常: {e}")
 
         # 筛选后为空 → 兜底：返回未筛选原列表（封面不变）
         if ext and not videos:
@@ -1001,7 +1040,7 @@ class Spider(BaseSpider):
             elif site == "qjy": result = self._detail_qjy(real_id)
             else: result = {"list": []}
         except Exception as e:
-            print(f"[{site}] detailContent 异常: {e}")
+            _log(f"[{site}] detailContent 异常: {e}")
             result = {"list": []}
         # 空结果不缓存（避免瞬时抽风把空详情锁死 5 分钟）
         if result.get("list"):
@@ -1212,6 +1251,7 @@ class Spider(BaseSpider):
     # ========== 播放 ==========
     def playerContent(self, flag="", id="", vipFlags=None):
         id = str(id or "")
+        _log(f"playerContent: id={id}")
         # id = site_realid_idx_iface（iface 可含下划线，如 lx_4K；奇迹云无 iface，两段）
         site, _, rest = id.partition("_")
         if not site or not rest:
@@ -1297,12 +1337,12 @@ class Spider(BaseSpider):
 
         # 线路路由：自动 → 弹框；洛雪 → txnp；接口线路 → lxyy
         if iface == "auto":
-            print(f"[{site}] 第{idx}集 [自动] → 本地解析器（弹框）")
+            _log(f"[{site}] 第{idx}集 [自动] → 本地解析器（弹框）")
             return {"parse": 0, "jx": 1, "url": play_page_url, "header": extra_header}
 
         # 线路路由：洛雪线路 → lxyy 并发竞速（4K 名优先）；fy4k/手动线路 → GET 接口；4K直解 → txnp 4K；原始直链 → 本地解析
         if iface == "lx":
-            print(f"[{site}] 第{idx}集 [洛雪线路] → lxyy 并发竞速")
+            _log(f"[{site}] 第{idx}集 [洛雪线路] → lxyy 并发竞速")
             m3u8 = lxyy_race_resolve(play_page_url, code=LXY_CODES.get(site, "qq"))
             if m3u8:
                 return {"parse": 0, "url": m3u8, "header": extra_header}
@@ -1310,7 +1350,7 @@ class Spider(BaseSpider):
                     "msg": f"洛雪解析失败（{_LXYY_LAST_ERR}）"}
 
         if iface == "lx4K":
-            print(f"[{site}] 第{idx}集 [4K直解] → txnp 4K 直解")
+            _log(f"[{site}] 第{idx}集 [4K直解] → txnp 4K 直解")
             try:
                 import Crypto  # noqa: F401
             except ImportError:
@@ -1321,10 +1361,10 @@ class Spider(BaseSpider):
             return {"parse": 0, "url": "", "msg": "4K直解失败"}
 
         if iface == "raw":
-            print(f"[{site}] 第{idx}集 [原始直链] → 客户端本地解析")
+            _log(f"[{site}] 第{idx}集 [原始直链] → 客户端本地解析")
             return {"parse": 0, "jx": 1, "url": play_page_url, "header": extra_header}
 
-        print(f"[{site}] 第{idx}集 [{iface[:8]}] → 手动线路")
+        _log(f"[{site}] 第{idx}集 [{iface[:8]}] → 手动线路")
         for line in MANUAL_LINES:
             if line["key"] == iface:
                 if line["type"] == "direct":
