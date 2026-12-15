@@ -4648,7 +4648,7 @@ class Spider(BaseSpider):
         if not ready:
             _start_channel(ch)
             # 冷启动探测窗口：源1 两路都废时约 1-2s 就能判定，不必等满 self.wait
-            deadline = time.time() + min(8.0, self.wait)
+            deadline = time.time() + min(4.0, self.wait)
             while time.time() < deadline:
                 if ch.native_dead or ch.order:
                     break
@@ -5035,8 +5035,8 @@ class Spider(BaseSpider):
         self.logo_mode = 'proxy'
         self.live_mode = 'proxy'
         self.cast_entries = False
-        self.wait = 25.0
-        self.cast_wait = 30.0
+        self.wait = 12.0
+        self.cast_wait = 20.0
         try:
             TS_CACHE.configure(200)
         except Exception:
