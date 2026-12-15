@@ -4783,8 +4783,8 @@ class Spider(BaseSpider):
             if pdt:
                 out.append("#EXT-X-PROGRAM-DATE-TIME:" + pdt)
             out.append("#EXTINF:%.3f," % dur)
-            # 分片直接用 CDN 原始地址，安卓4播放器能直连拉取
-            out.append(_url)
+            # 分片走 localProxy 代理地址
+            out.append(self._purl(type='ts', slug=ch.slug, seq=seq))
         if catchup and ended:
             out.append("#EXT-X-ENDLIST")
         body = "\n".join(out) + "\n"
@@ -5207,23 +5207,20 @@ class Spider(BaseSpider):
         # 分片 URI 全是代理地址，播放器怎么拼都不会错
         # 安卓4播放器不认代理 URL 当分片，直接给 CDN 直连 m3u8
         try:
-            # 拿新 URL（没被消费过），走 _ext_media 代理拉 m3u8 + 分片
-            _up = ''
-            if ch.sid and ch.pid:
-                urls = bk_playurls(ch.sid, ch.pid, ch.defn)
-                for u in urls:
-                    if u and not _needs_signed_headers(_url_host(u)):
-                        _up = u
-                        break
-            if not _up:
+            # 走 localProxy 自有频道入口：代理生成滚动播放列表，
+            # 分片 URI 全是代理地址，播放器怎么拼都不会错
+            proxied = self._purl(type='m3u8', slug=slug)
+            _log('playerContent: slug=%s proxied=%s' % (slug, proxied[:80] if proxied else '(empty)'))
+            if proxied:
+                return {'parse': 0, 'playUrl': '', 'url': proxied, 'header': {}}
+            # 拿不到代理根地址：直连兜底
+            try:
                 _up = _upstream_url(ch)
-            if _up:
-                proxied = self._purl(type='m3u8', url=_up)
-                _log('playerContent: slug=%s proxied=%s' % (slug, proxied[:80] if proxied else '(empty)'))
-                if proxied:
-                    return {'parse': 0, 'playUrl': '', 'url': proxied, 'header': {}}
-                return {'parse': 0, 'playUrl': '', 'url': _up,
-                    'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
+                if _up:
+                    return {'parse': 0, 'playUrl': '', 'url': _up,
+                        'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
+            except Exception:
+                pass
         except Exception as e:
             _log('playerContent: upstream failed: %s' % e)
         return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
