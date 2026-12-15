@@ -3101,11 +3101,19 @@ def _fetch_logo_bytes(slug, name):
   bases = ([_LOGO_BASE] if _LOGO_BASE else []) + [b for b in LOGO_MIRRORS if b != _LOGO_BASE]
   q = urllib.parse.quote(fname)
   for base in bases:
-   try:
-    st, data, _ = _http('GET', base + q,
-     {'User-Agent': UA, 'Referer': 'https://live.cctv.cn/'}, None, LOGO_TIMEOUT)
+    try:
+     st, data, _ = _http('GET', base + q,
+      {'User-Agent': UA, 'Referer': 'https://live.cctv.cn/'}, None, LOGO_TIMEOUT)
+     if st >= 200 and st < 300 and data[:4] == b'\x89PNG': return data
+    except Exception: continue
+  try:
+   fn2 = LOGO_FILES.get(slug)
+   if fn2:
+    st, data, _ = _http('GET', LOGO_BASE + urllib.parse.quote(fn2),
+     {'User-Agent': UA}, None, LOGO_TIMEOUT)
     if st >= 200 and st < 300 and data[:4] == b'\x89PNG': return data
-   except Exception: continue
+  except Exception:
+   pass
  return _LOGO_PLACEHOLDER
 
 
@@ -4369,73 +4377,6 @@ CATEGORIES = [
     {'type_id': '2', 'type_name': '卫视'},
 ]
 
-# (slug, name, sid, pid, defn)  由 ysp-live-v11.3.py DEFAULT_CHANNELS 生成（已剔除 4K 频道）
-CHANNELS = [
-    ('cctv1', 'CCTV-1 综合', '2024078201', '600001859', 'fhd'),
-    ('cctv2', 'CCTV-2 财经', '2024075401', '600001800', 'fhd'),
-    ('cctv3', 'CCTV-3 综艺', '2024068501', '600001801', 'fhd'),
-    ('cctv4', 'CCTV-4 中文国际', '2029797101', '600001814', 'fhd'),
-    ('cctv5', 'CCTV-5 体育', '2024078401', '600001818', 'fhd'),
-    ('cctv5p', 'CCTV-5+ 体育赛事', '2024078001', '600001817', 'fhd'),
-    ('cctv6', 'CCTV-6 电影', '2013693901', '600108442', 'fhd'),
-    ('cctv7', 'CCTV-7 国防军事', '2024072001', '600004092', 'fhd'),
-    ('cctv8', 'CCTV-8 电视剧', '2029793001', '600001803', 'fhd'),
-    ('cctv9', 'CCTV-9 纪录', '2024078601', '600004078', 'fhd'),
-    ('cctv10', 'CCTV-10 科教', '2024078701', '600001805', 'fhd'),
-    ('cctv11', 'CCTV-11 戏曲', '2027248701', '600001806', 'fhd'),
-    ('cctv12', 'CCTV-12 社会与法', '2027248801', '600001807', 'fhd'),
-    ('cctv13', 'CCTV-13 新闻', '2029797201', '600001811', 'fhd'),
-    ('cctv14', 'CCTV-14 少儿', '2027248901', '600001809', 'fhd'),
-    ('cctv15', 'CCTV-15 音乐', '2027249001', '600001815', 'fhd'),
-    ('cctv16', 'CCTV-16 奥林匹克', '2027249101', '600098637', 'fhd'),
-    ('cctv17', 'CCTV-17 农业农村', '2027249401', '600001810', 'fhd'),
-    ('cgtn', 'CGTN', '2024181701', '600014550', 'fhd'),
-    ('cgtnfr', 'CGTN 法语', '2024181801', '600084704', 'fhd'),
-    ('cgtnru', 'CGTN 俄语', '2024181901', '600084758', 'fhd'),
-    ('cgtnar', 'CGTN 阿拉伯语', '2024182001', '600084782', 'fhd'),
-    ('cgtnes', 'CGTN 西班牙语', '2024182101', '600084744', 'fhd'),
-    ('cgtndoc', 'CGTN 纪录', '2024182301', '600084781', 'fhd'),
-    ('cctvfyjc', 'CCTV 风云剧场', '2025637102', '600099658', 'shd'),
-    ('cctvdyjc', 'CCTV 第一剧场', '2026874202', '600099655', 'shd'),
-    ('cctvhjjc', 'CCTV 怀旧剧场', '2026874302', '600099620', 'shd'),
-    ('bjws', '北京卫视', '2024052703', '600002309', 'fhd'),
-    ('jsws', '江苏卫视', '2024171103', '600002521', 'fhd'),
-    ('dfws', '东方卫视', '2024054503', '600002483', 'fhd'),
-    ('zjws', '浙江卫视', '2024054703', '600002520', 'fhd'),
-    ('hnws', '湖南卫视', '2024054803', '600002475', 'fhd'),
-    ('hbws', '湖北卫视', '2024171203', '600002508', 'fhd'),
-    ('gdws', '广东卫视', '2024060903', '600002485', 'fhd'),
-    ('gxws', '广西卫视', '2024060703', '600002509', 'fhd'),
-    ('hljws', '黑龙江卫视', '2029797003', '600002498', 'fhd'),
-    ('hainanws', '海南卫视', '2024055603', '600002506', 'fhd'),
-    ('cqws', '重庆卫视', '2024061103', '600002531', 'fhd'),
-    ('szws', '深圳卫视', '2024061303', '600002481', 'fhd'),
-    ('scws', '四川卫视', '2024061403', '600002516', 'fhd'),
-    ('henanws', '河南卫视', '2029797303', '600002525', 'fhd'),
-    ('dnws', '东南卫视', '2024061503', '600002484', 'fhd'),
-    ('gzws', '贵州卫视', '2024061603', '600002490', 'fhd'),
-    ('jxws', '江西卫视', '2024061703', '600002503', 'fhd'),
-    ('lnws', '辽宁卫视', '2024171303', '600002505', 'fhd'),
-    ('ahws', '安徽卫视', '2024171403', '600002532', 'fhd'),
-    ('hebws', '河北卫视', '2024171503', '600002493', 'fhd'),
-    ('sdws', '山东卫视', '2029787903', '600002513', 'fhd'),
-    ('tjws', '天津卫视', '2019927003', '600152137', 'fhd'),
-    ('jlws', '吉林卫视', '2025561503', '600190405', 'fhd'),
-    ('saxws', '陕西卫视', '2029795103', '600190400', 'fhd'),
-    ('nxws', '宁夏卫视', '2025608503', '600190737', 'fhd'),
-    ('nmgws', '内蒙古卫视', '2025561203', '600190401', 'fhd'),
-    ('ynws', '云南卫视', '2025561303', '600190402', 'fhd'),
-    ('shanxiws', '山西卫视', '2025560803', '600190407', 'fhd'),
-    ('gsws', '甘肃卫视', '2025561703', '600190408', 'fhd'),
-    ('qhws', '青海卫视', '2025559103', '600190406', 'fhd'),
-    ('xizangws', '西藏卫视', '2025558003', '600190403', 'fhd'),
-    ('xjws', '新疆卫视', '2050898603', '600152138', 'fhd'),
-    ('cetv1', 'CETV-1', '2022823801', '600171827', 'fhd'),
-    ('guoxue', '国学频道', '2029360403', '600213139', 'fhd'),
-]
-
-CHANNEL_MAP = {c[0]: c for c in CHANNELS}
-
 LOGO_BASE = 'https://zcyxa.github.io/tvlogo/tv/'
 
 
@@ -4500,145 +4441,6 @@ LOGO_FILES = {
     'ynws': '云南卫视.png',
     'zjws': '浙江卫视.png',
 }
-
-# ============================ bkliveinfo 直播解析 ============================
-# 内嵌自 ysp-live-v11.3.py（央视频官方 web 直播接口，TEA 加密 cKey）
-_CK_PLATFORM = 4330403
-_CK_APPVER = 'V8.22.1035.3031'
-_CK_TEA = bytes.fromhex('59b2f7cf725ef43c34fdd7c123411ed3')
-_CK_GTEA = bytes.fromhex('110DBEC10C23E7D2E56A1CAD6914EF1B')
-_CK_XOR = bytes([132, 46, 237, 8, 240, 102, 230, 234, 72, 180, 202, 169, 145, 237, 111, 243])
-_CK_GXOR = bytes([179, 201, 83, 160, 105, 19, 173, 77])
-
-
-def _u32(v):
-    return v & 4294967295
-
-
-def _tea_blk(blk, key):
-    y, z = struct.unpack('>2I', blk)
-    k = struct.unpack('>4I', key)
-    s = 0
-    for _ in range(16):
-        s = _u32(s + 2654435769)
-        y = _u32(y + (_u32(_u32(z << 4) + k[0]) ^ _u32(z + s) ^ _u32((z >> 5) + k[1])))
-        z = _u32(z + (_u32(_u32(y << 4) + k[2]) ^ _u32(y + s) ^ _u32((y >> 5) + k[3])))
-    return struct.pack('>2I', y, z)
-
-
-def _cksum(buf):
-    v = 0
-    for b in buf:
-        v = 131 * v + b & 2147483647
-    return v
-
-
-def _tea_pkt(data, key):
-    pad = (8 - (len(data) + 10) % 8) % 8
-    plain = bytes([os.urandom(1)[0] & 248 | pad]) + os.urandom(pad) + os.urandom(2) + data + bytes(7)
-    out, pp, pc = b'', bytes(8), bytes(8)
-    for off in range(0, len(plain), 8):
-        mixed = bytes((a ^ b for a, b in zip(plain[off:off + 8], pc)))
-        enc = _tea_blk(mixed, key)
-        cipher = bytes((a ^ b for a, b in zip(enc, pp)))
-        out += cipher
-        pp, pc = mixed, cipher
-    return out
-
-
-def _lp(s):
-    d = s.encode() if isinstance(s, str) else s
-    return struct.pack('>H', len(d)) + d
-
-
-def _ck_guard(ts, guid):
-    def tail(v):
-        t = str(v)
-        return t[-5:] if len(t) >= 5 else ''
-    body = (struct.pack('>I', ts) + _lp(tail(guid)) + _lp(tail('null')) +
-            _lp(tail('null')) + _lp('-1'))
-    plain = _lp(body)
-    enc = _tea_pkt(plain, _CK_GTEA) + struct.pack('>I', _cksum(plain))
-    enc = bytes((a ^ _CK_GXOR[i & 7] for i, a in enumerate(enc)))
-    return enc.hex().upper()
-
-
-def _ckey(channel_id):
-    ts = int(time.time())
-    guid = os.urandom(16).hex()
-    guard = _ck_guard(ts, guid)
-    uid = os.urandom(4).hex().upper()
-    body = (bytes.fromhex('0000004200000004000004d2') + struct.pack('>I', _CK_PLATFORM) +
-            struct.pack('>I', 0) + struct.pack('>I', ts) + _lp('dcgh') +
-            _lp('_zj1A5Gh6QYcxWjIUGos2w==') + _lp(_CK_APPVER) + _lp(str(channel_id)) +
-            _lp(guid) + struct.pack('>I', 1) + struct.pack('>I', 1) + _lp(uid) + _lp('nil') +
-            _lp('57eab0c4-2c58-44c6-8ae9-dd2757525dc5') + _lp('nil') + _lp('v0.1.000') +
-            _lp('com.cctv.yangshipin.app.iphone') + _lp(str(_CK_PLATFORM)) +
-            _lp('ex_json_bus') + _lp('ex_json_vs') + _lp(guard))
-    pkt = bytearray(struct.pack('>H', len(body)) + body)
-    pkt[18:22] = struct.pack('>I', _cksum(bytes(pkt)))
-    pkt = bytes(pkt)
-    enc = _tea_pkt(pkt, _CK_TEA) + struct.pack('>I', _cksum(pkt))
-    enc = bytes((a ^ _CK_XOR[i & 15] for i, a in enumerate(enc)))
-    b64 = base64.b64encode(enc).decode().replace('+', '_').replace('/', '-').rstrip('=')
-    return {'cKey': '--01' + b64, 'guid': guid, 'ts': ts,
-            'flowId': '%s_%d' % (uuid.uuid4().hex.upper(), _CK_PLATFORM)}
-
-
-_BK_H264 = base64.b64encode(b'H(30:1080,60:1080|30:1080,60:1080)').decode()
-
-
-def bk_playurls(channel_id, live_pid, defn='fhd', tries=2):
-    """央视频 web 直播 playurl。返回直连 m3u8 地址列表。"""
-    last_err = ''
-    for _ in range(tries):
-        t = _ckey(channel_id)
-        q = urllib.parse.urlencode({
-            'atime': '120', 'livepid': live_pid, 'cnlid': channel_id,
-            'appVer': _CK_APPVER, 'app_version': '300090', 'caplv': '1', 'cmd': '2',
-            'defn': defn, 'device': 'iPhone', 'encryptVer': '4.2',
-            'getpreviewinfo': '0', 'hevclv': '0', 'lang': 'zh-Hans_CN',
-            'livequeue': '0', 'logintype': '1', 'nettype': '1', 'newnettype': '1',
-            'newplatform': str(_CK_PLATFORM), 'platform': str(_CK_PLATFORM),
-            'sdtfrom': 'v3021', 'spacode': '23', 'spaudio': '1', 'spdemuxer': '6',
-            'spdrm': '2', 'spdynamicrange': '1', 'spflv': '1', 'spflvaudio': '1',
-            'sphdrfps': '60', 'sphttps': '1', 'spvcode': _BK_H264, 'spvideo': '4',
-            'stream': '1', 'system': '1', 'sysver': 'ios18.2.1', 'uhd_flag': '0',
-            'cKey': t['cKey'], 'guid': t['guid'], 'fntick': str(t['ts']),
-            'flowid': t['flowId'], 'playbacktime': '0'})
-        url = 'https://bkliveinfo.ysp.cctv.cn/?' + q
-        try:
-            with urllib.request.urlopen(urllib.request.Request(
-                    url, headers={'User-Agent': 'qqlive', 'Accept': 'application/json'}),
-                    timeout=8) as r:
-                p = json.loads(r.read().decode('utf-8', 'replace'))
-        except Exception as e:
-            last_err = str(e)
-            time.sleep(1.0)
-            continue
-        if int(p.get('iretcode', -1)) != 0:
-            reason = str(p.get('errinfo', ''))
-            if '地区' in reason and '版权' in reason:
-                raise RuntimeError(reason)
-            last_err = 'iretcode=%s %s' % (p.get('iretcode'), reason)
-            time.sleep(1.0)
-            continue
-        urls = []
-        if p.get('playurl'):
-            urls.append(p['playurl'])
-        bu = p.get('backurl_list') or p.get('backurlList') or p.get('backurl')
-        if isinstance(bu, list):
-            for it in bu:
-                urls.append(it if isinstance(it, str) else it.get('url') or it.get('playurl') or '')
-        elif isinstance(bu, str):
-            urls.extend(x.strip() for x in re.split(r'[;,]\s*(?=https?://)', bu) if x.strip())
-        urls = [u for u in dict.fromkeys(urls) if u and '.cctv.' in u]
-        if urls:
-            return urls
-        last_err = 'no playurl'
-        time.sleep(1.0)
-    raise RuntimeError(last_err or 'bkliveinfo 无地址')
-
 
 
 BaseSpider = SpiderBase
@@ -5088,10 +4890,16 @@ class Spider(BaseSpider):
         return [200, "video/mp2t", body, {"Cache-Control": "no-cache, no-store"}]
     def _logo_bytes(self, slug):
         info = CHANNEL_MAP.get(slug) or {}
+        if isinstance(info, dict):
+            name = info.get("name", "")
+        elif isinstance(info, (tuple, list)) and len(info) > 1:
+            name = info[1]
+        else:
+            name = ""
         with _LOGO_CACHE_LOCK:
             data = _LOGO_CACHE.get(slug)
         if data is None:
-            data = _fetch_logo_bytes(slug, info.get("name", ""))
+            data = _fetch_logo_bytes(slug, name)
             with _LOGO_CACHE_LOCK:
                 _LOGO_CACHE[slug] = data
         return [200, "image/png", data, {"Cache-Control": "public, max-age=86400"}]
@@ -5183,10 +4991,12 @@ class Spider(BaseSpider):
         threading.Thread(target=_ensure_channel, args=(ch,), daemon=True).start()
 
     def _logo(self, slug, name=""):
-        direct = _logo_url(slug, name)
+        fn = LOGO_FILES.get(slug)
+        if not fn:
+            return ""
+        direct = LOGO_BASE + urllib.parse.quote(fn)
         if self.logo_mode != "proxy":
-            if direct:
-                return direct
+            return direct
         proxied = self._purl(type="logo", slug=slug)
         return proxied or direct or ""
 
@@ -5211,7 +5021,7 @@ class Spider(BaseSpider):
     def init(self, extend=''):
         self.extend = extend or ''
         # yangshipin Spider.init 的属性集（chain 代码引用这些）
-        self.logo_mode = 'direct'
+        self.logo_mode = 'proxy'
         self.live_mode = 'proxy'
         self.cast_entries = False
         self.wait = 12.0
@@ -5262,12 +5072,13 @@ class Spider(BaseSpider):
         ch = CHANNEL_MAP.get(vod_id) or CHANNEL_MAP.get(vod_id.lower())
         if not ch:
             return {'list': []}
-        slug, name, _sid, _pid, _defn = ch
+        slug = ch.get('slug', ch[0] if isinstance(ch, (tuple, list)) else '')
+        name = ch.get('name', ch[1] if isinstance(ch, (tuple, list)) and len(ch) > 1 else '')
         gname = dict((c['type_id'], c['type_name']) for c in CATEGORIES)[self._group_id(slug)]
         return {'list': [{
             'vod_id': slug,
             'vod_name': name,
-            'vod_pic': _logo(slug),
+            'vod_pic': self._logo(slug, name),
             'type_name': gname,
             'vod_remarks': '直播',
             'vod_play_from': '央视频直播',
@@ -5278,13 +5089,14 @@ class Spider(BaseSpider):
     def searchContent(self, key='', quick=False, pg='1'):
         key = (key or '').strip().lower()
         out = []
-        for slug, name, _sid, _pid, _defn in CHANNELS:
+        for ch_row in CHANNELS:
+            slug, name = ch_row[0], ch_row[1]
             if key and key not in name.lower() and key not in slug:
                 continue
             out.append({
                 'vod_id': slug,
                 'vod_name': name,
-                'vod_pic': _logo(slug),
+                'vod_pic': self._logo(slug, name),
                 'vod_remarks': '直播',
             })
         return {'list': out}
@@ -5308,11 +5120,6 @@ class Spider(BaseSpider):
         ch = CHANNEL_STATE.get(slug)
         if ch is None:
             return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
-        # 央视系列优先走 cast 条目（设备协议高码通道，yangshipin 的 cast slug）
-        cast_ch = CHANNEL_STATE.get(slug + '_cast')
-        if cast_ch is not None:
-            ch = cast_ch
-            slug = slug + '_cast'
         # 走 localProxy 自有频道入口：代理生成滚动播放列表，
         # 分片 URI 全是代理地址，播放器怎么拼都不会错
         proxied = self._purl(type='m3u8', slug=slug)
@@ -5353,13 +5160,14 @@ class Spider(BaseSpider):
 
     def _channels(self, group=None):
         out = []
-        for slug, name, _sid, _pid, _defn in CHANNELS:
+        for ch_row in CHANNELS:
+            slug, name = ch_row[0], ch_row[1]
             if group and self._group_id(slug) != group:
                 continue
             out.append({
                 'vod_id': slug,
                 'vod_name': name,
-                'vod_pic': _logo(slug),
+                'vod_pic': self._logo(slug, name),
                 'vod_remarks': '直播',
             })
         return out
