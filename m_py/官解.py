@@ -844,8 +844,8 @@ class Spider(BaseSpider):
     def getName(self): return "官解"
 
     def getDependence(self):
-        """安卓 4.x APK 依赖声明（requests + pycryptodome 烧进 APK）"""
-        return "requests"
+        """requests + pycryptodome 已烧进 APK，无需声明"""
+        return []
 
     def searchContentPage(self, key, pg):
         """安卓 base.Spider 搜索分页入口"""
