@@ -220,5 +220,3 @@ class Spider(Spider):
         response = session.post(url, data=data, timeout=25)
         response.encoding = self.encoding
         return response
-
-# test modification
