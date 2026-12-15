@@ -119,15 +119,25 @@ _DOH_JSON = ("https://dns.alidns.com/resolve?name=%s&type=1",
 _DOH_UDP = ("223.5.5.5", "223.6.6.6")
 _DOH_CACHE = {}
 _DOH_FAIL = {}
-_GZ_LOG = "/sdcard/Download/瓜子日志.txt"
+_GZ_LOG = "/data/data/com.fongmi.android.tv/files/瓜子日志.txt"
+_GZ_LOGS = (
+    _GZ_LOG,
+    "/data/data/com.fongmi.android.tv/cache/瓜子日志.txt",
+    "/sdcard/Download/瓜子日志.txt",
+    "/sdcard/瓜子日志.txt",
+    "/tmp/瓜子日志.txt",
+)
 
 
 def _gz_log(msg):
-    try:
-        with open(_GZ_LOG, "a", encoding="utf-8") as f:
-            f.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
-    except Exception:
-        pass
+    line = "%s %s\n" % (time.strftime("%H:%M:%S"), msg)
+    for path in _GZ_LOGS:
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+            return
+        except Exception:
+            pass
 
 
 def _build_dns_query(host, tid):
@@ -376,6 +386,8 @@ _AREAS = [
 _SORTS = [["综合", "d_id"], ["最新", "d_addtime"], ["最热", "d_hits"], ["高分", "d_score"]]
 
 _CACHE_DIRS = [
+    "/data/data/com.fongmi.android.tv/files",
+    "/data/data/com.fongmi.android.tv/cache",
     "/storage/emulated/0/ok影视/cache",
     "/storage/emulated/0/oktvbox/cache",
     "/sdcard/ok影视/cache",
@@ -558,11 +570,15 @@ class Spider(Spider):
         return model
 
     def _proxy_pic(self, url):
-        """封面走壳的本地代理，由 Python 下载（安卓4直连图床常失败）。"""
+        """封面走壳的本地代理（getProxyUrl 自带 ?do=py），由 Python 下载。"""
         url = str(url or "").strip()
         if not url or "://" not in url:
             return url
-        return "proxy://do=py&type=img&url=" + urllib.parse.quote(url, safe="")
+        try:
+            base = self.getProxyUrl(True)
+        except Exception:
+            base = "proxy://do=py"
+        return base + "&url=" + urllib.parse.quote(url, safe="") + "&type=img"
 
     def _make_device(self):
         """嗷呜设备派生: new_key=SHA1(毫秒时间戳+android_id)大写;
@@ -1072,18 +1088,29 @@ class Spider(Spider):
                     params = {}
             url = str(params.get("url") or "").strip()
             if not url or params.get("type") != "img":
-                return [404, "text/plain", {}, b"bad request"]
-            req = urllib.request.Request(
-                url, headers={"User-Agent": "okhttp/3.12.0",
-                              "Accept": "image/*,*/*;q=0.8"})
-            opener = (_proxy_opener(self.proxy_str) if self.proxy_str
-                      else _doh_opener())
-            with opener.open(req, timeout=30) as resp:
-                body = resp.read()
-                ctype = resp.headers.get("Content-Type") or "image/jpeg"
+                return [404, "text/plain", b"bad request", {}]
+            _gz_log("localProxy img %s" % url[:120])
+            openers = ([_proxy_opener(self.proxy_str)]
+                       if self.proxy_str else []) + [_doh_opener()]
+            body = None
+            ctype = "image/jpeg"
+            last = None
+            for opener in openers:
+                try:
+                    req = urllib.request.Request(
+                        url, headers={"User-Agent": "okhttp/3.12.0",
+                                      "Accept": "image/*,*/*;q=0.8"})
+                    with opener.open(req, timeout=30) as resp:
+                        body = resp.read()
+                        ctype = resp.headers.get("Content-Type") or "image/jpeg"
+                    if body:
+                        break
+                except Exception as e:
+                    last = e
             if not body:
-                return [404, "text/plain", {}, b"empty"]
-            return [200, ctype, {}, body]
+                _gz_log("img proxy fetch fail: %s" % str(last)[:150])
+                return [404, "text/plain", b"empty", {}]
+            return [200, ctype, body, {}]
         except Exception as e:
             _gz_log("img proxy fail: %s" % str(e)[:150])
-            return [404, "text/plain", {}, b"img fail"]
+            return [404, "text/plain", b"img fail", {}]
