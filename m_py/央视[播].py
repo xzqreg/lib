@@ -3101,19 +3101,11 @@ def _fetch_logo_bytes(slug, name):
   bases = ([_LOGO_BASE] if _LOGO_BASE else []) + [b for b in LOGO_MIRRORS if b != _LOGO_BASE]
   q = urllib.parse.quote(fname)
   for base in bases:
-    try:
-     st, data, _ = _http('GET', base + q,
-      {'User-Agent': UA, 'Referer': 'https://live.cctv.cn/'}, None, LOGO_TIMEOUT)
-     if st >= 200 and st < 300 and data[:4] == b'\x89PNG': return data
-    except Exception: continue
-  try:
-   fn2 = LOGO_FILES.get(slug)
-   if fn2:
-    st, data, _ = _http('GET', LOGO_BASE + urllib.parse.quote(fn2),
-     {'User-Agent': UA}, None, LOGO_TIMEOUT)
+   try:
+    st, data, _ = _http('GET', base + q,
+     {'User-Agent': UA, 'Referer': 'https://live.cctv.cn/'}, None, LOGO_TIMEOUT)
     if st >= 200 and st < 300 and data[:4] == b'\x89PNG': return data
-  except Exception:
-   pass
+   except Exception: continue
  return _LOGO_PLACEHOLDER
 
 
@@ -5096,16 +5088,10 @@ class Spider(BaseSpider):
         return [200, "video/mp2t", body, {"Cache-Control": "no-cache, no-store"}]
     def _logo_bytes(self, slug):
         info = CHANNEL_MAP.get(slug) or {}
-        if isinstance(info, dict):
-            name = info.get("name", "")
-        elif isinstance(info, (tuple, list)) and len(info) > 1:
-            name = info[1]
-        else:
-            name = ""
         with _LOGO_CACHE_LOCK:
             data = _LOGO_CACHE.get(slug)
         if data is None:
-            data = _fetch_logo_bytes(slug, name)
+            data = _fetch_logo_bytes(slug, info.get("name", ""))
             with _LOGO_CACHE_LOCK:
                 _LOGO_CACHE[slug] = data
         return [200, "image/png", data, {"Cache-Control": "public, max-age=86400"}]
@@ -5225,7 +5211,7 @@ class Spider(BaseSpider):
     def init(self, extend=''):
         self.extend = extend or ''
         # yangshipin Spider.init 的属性集（chain 代码引用这些）
-        self.logo_mode = 'proxy'
+        self.logo_mode = 'direct'
         self.live_mode = 'proxy'
         self.cast_entries = False
         self.wait = 12.0
@@ -5281,7 +5267,7 @@ class Spider(BaseSpider):
         return {'list': [{
             'vod_id': slug,
             'vod_name': name,
-            'vod_pic': self._logo(slug, name),
+            'vod_pic': _logo(slug),
             'type_name': gname,
             'vod_remarks': '直播',
             'vod_play_from': '央视频直播',
@@ -5298,7 +5284,7 @@ class Spider(BaseSpider):
             out.append({
                 'vod_id': slug,
                 'vod_name': name,
-                'vod_pic': self._logo(slug, name),
+                'vod_pic': _logo(slug),
                 'vod_remarks': '直播',
             })
         return {'list': out}
@@ -5322,6 +5308,11 @@ class Spider(BaseSpider):
         ch = CHANNEL_STATE.get(slug)
         if ch is None:
             return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
+        # 央视系列优先走 cast 条目（设备协议高码通道，yangshipin 的 cast slug）
+        cast_ch = CHANNEL_STATE.get(slug + '_cast')
+        if cast_ch is not None:
+            ch = cast_ch
+            slug = slug + '_cast'
         # 走 localProxy 自有频道入口：代理生成滚动播放列表，
         # 分片 URI 全是代理地址，播放器怎么拼都不会错
         proxied = self._purl(type='m3u8', slug=slug)
@@ -5368,7 +5359,7 @@ class Spider(BaseSpider):
             out.append({
                 'vod_id': slug,
                 'vod_name': name,
-                'vod_pic': self._logo(slug, name),
+                'vod_pic': _logo(slug),
                 'vod_remarks': '直播',
             })
         return out
