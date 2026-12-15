@@ -4766,10 +4766,13 @@ class Spider(BaseSpider):
             out.append(self._purl(slug=ch.slug, seq=seq))
         if catchup and ended:
             out.append("#EXT-X-ENDLIST")
-        return [200, "application/vnd.apple.mpegurl", "\n".join(out) + "\n",
+        body = "\n".join(out) + "\n"
+        _log('_render: slug=%s segs=%d body[:200]=%s' % (ch.slug, len(window), body[:200].replace('\n','|')))
+        return [200, "application/vnd.apple.mpegurl", body,
             {"Cache-Control": "no-cache, no-store"}]
 
     def _chunk(self, ch, raw_seq):
+        _log('_chunk: slug=%s seq=%s' % (ch.slug, raw_seq))
         try:
             seq = int(raw_seq)
         except (TypeError, ValueError):
@@ -4935,19 +4938,24 @@ class Spider(BaseSpider):
         TS_CACHE.put(key, body)   # 按 key 双写：换新签名后播放器重复拖动也能命中
         return [200, "video/mp2t", body, {"Cache-Control": "no-cache, no-store"}]
     def _logo_bytes(self, slug):
-        info = CHANNEL_MAP.get(slug) or {}
-        if isinstance(info, dict):
-            name = info.get("name", "")
-        elif isinstance(info, (tuple, list)) and len(info) > 1:
-            name = info[1]
-        else:
-            name = ""
+        fn = LOGO_FILES.get(slug)
+        if not fn:
+            return [200, "image/png", _LOGO_PLACEHOLDER, {}]
+        url = LOGO_BASE + urllib.parse.quote(fn)
         with _LOGO_CACHE_LOCK:
             data = _LOGO_CACHE.get(slug)
         if data is None:
-            data = _fetch_logo_bytes(slug, name)
+            try:
+                st, body, _ = _http('GET', url, {'User-Agent': UA}, None, 8)
+                if st >= 200 and st < 300 and body[:4] == b'\x89PNG':
+                    data = body
+                else:
+                    data = _LOGO_PLACEHOLDER
+            except Exception:
+                data = _LOGO_PLACEHOLDER
             with _LOGO_CACHE_LOCK:
                 _LOGO_CACHE[slug] = data
+        _log('_logo_bytes: slug=%s %d bytes' % (slug, len(data)))
         return [200, "image/png", data, {"Cache-Control": "public, max-age=86400"}]
 
     def _probe(self, slug, mode=""):
