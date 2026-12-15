@@ -5207,20 +5207,20 @@ class Spider(BaseSpider):
         # 分片 URI 全是代理地址，播放器怎么拼都不会错
         # 安卓4播放器不认代理 URL 当分片，直接给 CDN 直连 m3u8
         try:
-            # 走 localProxy 自有频道入口：代理生成滚动播放列表，
-            # 分片 URL 直接用 CDN 原始地址（播放器直连拉取）
-            proxied = self._purl(type='m3u8', slug=slug)
-            _log('playerContent: slug=%s proxied=%s' % (slug, proxied[:80] if proxied else '(empty)'))
-            if proxied:
-                return {'parse': 0, 'playUrl': '', 'url': proxied, 'header': {}}
-            # 拿不到代理根地址：直连兜底
-            try:
-                _up = _upstream_url(ch)
-                if _up:
-                    return {'parse': 0, 'playUrl': '', 'url': _up,
-                        'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
-            except Exception:
-                pass
+            # 直接调 bk_playurls 拿新 URL（没被消费过），播放器直连 CDN
+            if ch.sid and ch.pid:
+                urls = bk_playurls(ch.sid, ch.pid, ch.defn)
+                for u in urls:
+                    if u and not _needs_signed_headers(_url_host(u)):
+                        _log('playerContent: slug=%s direct=%s' % (slug, u[:80]))
+                        return {'parse': 0, 'playUrl': '', 'url': u,
+                            'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
+            # cast 通道兜底
+            _up = _upstream_url(ch)
+            if _up:
+                _log('playerContent: slug=%s cast=%s' % (slug, _up[:80]))
+                return {'parse': 0, 'playUrl': '', 'url': _up,
+                    'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
         except Exception as e:
             _log('playerContent: upstream failed: %s' % e)
         return {'parse': 0, 'playUrl': '', 'url': '', 'header': {}}
