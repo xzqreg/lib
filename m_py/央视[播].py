@@ -4512,6 +4512,12 @@ class Spider(BaseSpider):
                     self._diag(query.get("slug"), query.get("mode"))]
             if kind == "logo":
                 return self._logo_bytes(query.get("slug", ""))
+            if kind == "ts" and query.get("slug") and query.get("seq"):
+                # 自有频道分片：type=ts&slug=xxx&seq=N
+                ch = CHANNEL_STATE.get(_canon_slug(query.get("slug")))
+                if ch is None:
+                    return [404, "text/plain; charset=utf-8", "央视频: 未知频道 " + query.get("slug", "")]
+                return self._chunk(ch, query["seq"])
             if kind in ("m3u8", "ts") and (kind == "ts" or not (query.get("slug") or query.get("id"))):
                 # 外部/点播 m3u8 代理：m3u8 拉回上游并把段/密钥地址改写成代理地址，
                 # 段用 type=ts 二进制回传——否则播放器会把 m3u8 内的相对路径
@@ -4763,7 +4769,7 @@ class Spider(BaseSpider):
             if pdt:
                 out.append("#EXT-X-PROGRAM-DATE-TIME:" + pdt)
             out.append("#EXTINF:%.3f," % dur)
-            out.append(self._purl(slug=ch.slug, seq=seq))
+            out.append(self._purl(type='ts', slug=ch.slug, seq=seq))
         if catchup and ended:
             out.append("#EXT-X-ENDLIST")
         body = "\n".join(out) + "\n"
