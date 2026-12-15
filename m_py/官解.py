@@ -13,31 +13,8 @@ import threading
 import requests
 from urllib.parse import quote, urljoin
 
-# 日志落盘（电视上 adb pull 诊断用）
-import os as _os
-_LOG_FH = None
-_LOG_PATH = None
-
 def _log(msg):
-    global _LOG_FH, _LOG_PATH
-    try:
-        if _LOG_FH is None:
-            for p in ['/data/data/com.fongmi.android.tv/files/gj.log',
-                     '/data/data/com.fongmi.android.tv/cache/gj.log',
-                     '/sdcard/gj.log', '/tmp/gj.log']:
-                try:
-                    _os.makedirs(_os.path.dirname(p), exist_ok=True)
-                    _LOG_FH = open(p, 'a', encoding='utf-8', buffering=1)
-                    _LOG_PATH = p
-                    break
-                except Exception:
-                    pass
-            if _LOG_FH is None:
-                return
-        _LOG_FH.write('[%s] %s\n' % (time.strftime('%H:%M:%S'), msg))
-        _LOG_FH.flush()
-    except Exception:
-        pass
+    pass
 
 try:
     import urllib3
