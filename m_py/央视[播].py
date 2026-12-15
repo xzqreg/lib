@@ -5207,18 +5207,21 @@ class Spider(BaseSpider):
         # 分片 URI 全是代理地址，播放器怎么拼都不会错
         # 安卓4播放器不认代理 URL 当分片，直接给 CDN 直连 m3u8
         try:
-            # 直接调 bk_playurls 拿新 URL（没被消费过），播放器直连 CDN
+            # 拿新 URL（没被消费过），走 _ext_media 代理拉 m3u8 + 分片
+            _up = ''
             if ch.sid and ch.pid:
                 urls = bk_playurls(ch.sid, ch.pid, ch.defn)
                 for u in urls:
                     if u and not _needs_signed_headers(_url_host(u)):
-                        _log('playerContent: slug=%s direct=%s' % (slug, u[:80]))
-                        return {'parse': 0, 'playUrl': '', 'url': u,
-                            'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
-            # cast 通道兜底
-            _up = _upstream_url(ch)
+                        _up = u
+                        break
+            if not _up:
+                _up = _upstream_url(ch)
             if _up:
-                _log('playerContent: slug=%s cast=%s' % (slug, _up[:80]))
+                proxied = self._purl(type='m3u8', url=_up)
+                _log('playerContent: slug=%s proxied=%s' % (slug, proxied[:80] if proxied else '(empty)'))
+                if proxied:
+                    return {'parse': 0, 'playUrl': '', 'url': proxied, 'header': {}}
                 return {'parse': 0, 'playUrl': '', 'url': _up,
                     'header': {'Referer': 'https://live.cctv.cn/', 'User-Agent': UA}}
         except Exception as e:
