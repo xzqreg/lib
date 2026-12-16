@@ -4,7 +4,7 @@
       "key": "py_4kys[优]",
       "name": "4kys[优].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/4kys[优].py",
+      "api": "./4kys[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -13,7 +13,7 @@
       "key": "py_douban",
       "name": "豆瓣[py]",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/douban.py",
+      "api": "./douban.py",
       "changeable": 0,
       "searchable": 0,
       "filterable": 0
@@ -22,7 +22,7 @@
       "key": "py_ik4k[剧]",
       "name": "ik4k[剧].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/ik4k[剧].py",
+      "api": "./ik4k[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -31,7 +31,7 @@
       "key": "py_iysdq1_spider",
       "name": "iysdq1_spider.py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/iysdq1_spider.py",
+      "api": "./iysdq1_spider.py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -40,7 +40,7 @@
       "key": "py_mino秒播[剧]",
       "name": "mino秒播[剧].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/mino秒播[剧].py",
+      "api": "./mino秒播[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -49,7 +49,7 @@
       "key": "py_move4k[优]",
       "name": "move4k[优].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/move4k[优].py",
+      "api": "./move4k[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -58,7 +58,7 @@
       "key": "py_四叶草[优]",
       "name": "四叶草[优].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/四叶草[优].py",
+      "api": "./四叶草[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -67,7 +67,7 @@
       "key": "py_央视[播]",
       "name": "央视[播].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/央视[播].py",
+      "api": "./央视[播].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -76,7 +76,7 @@
       "key": "py_奇点[剧]",
       "name": "奇点[剧].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/奇点[剧].py",
+      "api": "./奇点[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -85,7 +85,7 @@
       "key": "py_官解",
       "name": "官解.py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/官解.py",
+      "api": "./官解.py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -94,7 +94,16 @@
       "key": "py_小柠檬",
       "name": "小柠檬.py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/小柠檬.py",
+      "api": "./小柠檬.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
+      "key": "py_小鸡看看[优]",
+      "name": "小鸡看看[优].py",
+      "type": 3,
+      "api": "./小鸡看看[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -103,7 +112,7 @@
       "key": "py_慕悦时光[优]",
       "name": "慕悦时光[优].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/慕悦时光[优].py",
+      "api": "./慕悦时光[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -112,7 +121,7 @@
       "key": "py_懂片帝4K[优]",
       "name": "懂片帝4K[优].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/懂片帝4K[优].py",
+      "api": "./懂片帝4K[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -121,7 +130,7 @@
       "key": "py_极速追剧[优]",
       "name": "极速追剧[优].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/极速追剧[优].py",
+      "api": "./极速追剧[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -130,7 +139,7 @@
       "key": "py_橘汁[优]",
       "name": "橘汁[优].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/橘汁[优].py",
+      "api": "./橘汁[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -139,16 +148,16 @@
       "key": "py_河豚4K[优]",
       "name": "河豚4K[优].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/河豚4K[优].py",
+      "api": "./河豚4K[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
     },
     {
-      "key": "py_瓜子影视[剧]",
-      "name": "瓜子影视[剧].py",
+      "key": "py_瓜子影视[优]",
+      "name": "瓜子影视[优].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/瓜子影视[剧].py",
+      "api": "./瓜子影视[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -157,7 +166,7 @@
       "key": "py_移动4k[盘]",
       "name": "移动4k[盘].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/移动4k[盘].py",
+      "api": "./移动4k[盘].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -166,7 +175,7 @@
       "key": "py_耐看点播",
       "name": "耐看点播.py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/耐看点播.py",
+      "api": "./耐看点播.py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -175,7 +184,7 @@
       "key": "py_闪雷",
       "name": "闪雷.py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/闪雷.py",
+      "api": "./闪雷.py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -184,7 +193,7 @@
       "key": "py_韩小圈[剧]",
       "name": "韩小圈[剧].py",
       "type": 3,
-      "api": "https://gh-proxy.org/https://raw.githubusercontent.com/xzqreg/lib/refs/heads/main/m_py/韩小圈[剧].py",
+      "api": "./韩小圈[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
