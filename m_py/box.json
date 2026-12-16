@@ -10,15 +10,6 @@
       "filterable": 1
     },
     {
-      "key": "py_douban",
-      "name": "豆瓣[py]",
-      "type": 3,
-      "api": "./douban.py",
-      "changeable": 0,
-      "searchable": 0,
-      "filterable": 0
-    },
-    {
       "key": "py_ik4k[剧]",
       "name": "ik4k[剧].py",
       "type": 3,
@@ -28,10 +19,10 @@
       "filterable": 1
     },
     {
-      "key": "py_iysdq1_spider",
-      "name": "iysdq1_spider.py",
+      "key": "py_iysdq1_spider[采]",
+      "name": "iysdq1_spider[采].py",
       "type": 3,
-      "api": "./iysdq1_spider.py",
+      "api": "./iysdq1_spider[采].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -82,19 +73,19 @@
       "filterable": 1
     },
     {
-      "key": "py_官解",
-      "name": "官解.py",
+      "key": "py_官解[官]",
+      "name": "官解[官].py",
       "type": 3,
-      "api": "./官解.py",
+      "api": "./官解[官].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
     },
     {
-      "key": "py_小柠檬",
-      "name": "小柠檬.py",
+      "key": "py_小柠檬[剧]",
+      "name": "小柠檬[剧].py",
       "type": 3,
-      "api": "./小柠檬.py",
+      "api": "./小柠檬[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -172,19 +163,28 @@
       "filterable": 1
     },
     {
-      "key": "py_耐看点播",
-      "name": "耐看点播.py",
+      "key": "py_耐看点播[采]",
+      "name": "耐看点播[采].py",
       "type": 3,
-      "api": "./耐看点播.py",
+      "api": "./耐看点播[采].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
     },
     {
-      "key": "py_闪雷",
-      "name": "闪雷.py",
+      "key": "py_豆瓣[推]",
+      "name": "豆瓣[推].py",
       "type": 3,
-      "api": "./闪雷.py",
+      "api": "./豆瓣[推].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
+      "key": "py_闪雷[剧]",
+      "name": "闪雷[剧].py",
+      "type": 3,
+      "api": "./闪雷[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
