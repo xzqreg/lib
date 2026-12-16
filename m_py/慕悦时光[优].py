@@ -11,17 +11,18 @@
 """
 慕悦时光 TVBox / hipy 源 —— 纯 Python 独立实现，不需要任何客户端 / frida / adb
 
-协议全链路（已实测跑通）：
-  1. GET  /api/captcha/rotate/init            -> challenge id（64 hex）
+协议全链路（v2 / 手机端 0.3.8，已实测跑通）：
+  1. GET  /api/captcha/rotate/init（x-req-protocol: 2）-> challenge id + key_id
   2. 生成 temp_key(32B)，payload = {temp_key, device_id, challenge,
      challenge_response = HMAC(APK_KEY, challenge + "|" + device_id)}
   3. A = RSA-OAEP-SHA256(内置公钥, temp_key)  -> 256 字节
      B = AES-256-GCM(temp_key, payload)       -> nonce12 || ct || tag16
-  4. POST /api/sync/preferences {"data": b64(A)|b64(B)}
+  4. POST /api/sync/preferences（x-req-key: key_id）{"data": b64(A)|b64(B)}
      -> 响应 data 用 temp_key 做 GCM 解密，得到
-        {"aes_key":..,"hmac_key":..,"expires_at":..}   ← 会话密钥
+        {"key_id":..,"aes_key":..,"hmac_key":..,"expires_at":..}   ← 会话密钥
   5. POST /api/auth/login {"name","password"}（明文密码）-> access_token
   6. 业务请求：POST /api/sync/push，body = {"bundle": <AES-GCM 信封>}
+     外层头 x-req-id / x-req-ts / x-req-trace / x-req-key / x-req-token
      信封 = {method, path, query, headers, body}
      X-Req-Token = HMAC-SHA256(hmac_key, bundle + ts + trace)
 
@@ -227,30 +228,30 @@ except Exception:
     _HOST_ENGINE = "standalone"
 
 # --------------------------------------------------------------------------- 常量
-HOST = "43.226.59.92:1997"
+HOST = "43.226.59.92:2016"
 BASE = "http://" + HOST
 
-PKG = "com.muyuesg.desktop"
-APP_SIG = "MuQi-Desktop-Signature-58828001"
-VCODE, VNAME = "9", "0.0.9"
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MuQi-Desktop/0.0.9"
+PKG = "com.tool.electric.measure.three"
+APP_SIG = "1E:08:A9:03:AE:F9:C3:A7:21:51:0B:64:EC:76:4D:01:D3:D0:94:EB:95:41:61:B6:25:44:EA:8F:18:7B:59:53"
+VCODE, VNAME = "38", "0.3.8"
+UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) NOX/1.0 Mobile/15E148 Safari/604.1"
 
 # 内置账号（登录字段实测为 name + password，明文）
 LOGIN_NAME = "qqboy123456"
 LOGIN_PASS = "Qqboy@362421"
 
 # 握手校验密钥（HMAC(challenge + "|" + device_id)）
-APK_KEY = b"7baa77cb73224eea6ba8291a109079c295cbe138e3535aed2f1a4d08c463b8b6"
+APK_KEY = b"a8272273d51a5fced8300a1e632c7516d2dd1d6981a21c78f9176ef6bf3e759d"
 
-# 服务端 RSA-2048 公钥（从客户端 app.so 提取）
+# 服务端 RSA-2048 公钥（0.3.8 libnative-crypto.so 运行时拼接）
 RSA_PUB_PEM = b"""-----BEGIN PUBLIC KEY-----
-MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxOVHhYQ6QFzmBXNB3ymG
-6SMel4uG0H05bqS1gSoG4H2P+ldPzVZMJrdKVKUfJy1BKaFSt8oKPwVnySkWHaXP
-Kd9PfGazhP01HGwYavEpYdIvsFw8Ud3WeYpRqD0HHcvqllBkc53DLo6vDqx5AsC3
-8jyvy/oRQZvtJalJlviecnucLYeHXE18/cPGxSlHTjs+r/cV6Xf0wZwPk8GHfKLw
-0J+TSNsxispwlI8soXJRr5LIneZHDdSDhQh8ijlI2MbLRyYs1k3a/s1J1NWbf/21
-I0sWEv0iCzn1EIeOR2rTdc3alZIxXZC3ny6REcQzseeMfuJRr7M1uTI3yRV/U5pl
-UQIDAQAB
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqmH3AU44AMY6WBS/Rl18
+gWoPodyd0S0NgU6GbOFnW/i8cOBGRmqCC7Muxnhl4l+LuBqaOrA8A0ZQ9GL8fRY9
+m1YKyw6m63VlSSYuVlHONmpcjR/KNouIDkxNKhuziF8q83ht7dAhhTRHjBsvYDN4
+Dte6He9F7XOdH/zMS8h27bS0FsDprgSbhr1x9nSsmq+C5C39B/IgKFnH+ZbG0JoS
+eYNk6rig1u4W7tFQNPuUuv/uiEQESvSZ7DOe5wVPFA1p9z2eQwxW/bJlzPJ4I3aK
+LIKc3wyyw0652mdXJbUx1ck74xGVqWEdKiQMFRXz0gBqZ1ARIw+qnAS+zafayEN0
+dwIDAQAB
 -----END PUBLIC KEY-----"""
 
 CHANNELS = [
@@ -412,7 +413,7 @@ CCTV	CCTV怀旧剧场	dplayer	zb-cctvhjjcpd
 卫视直播	太原城市	wszb	zb-tycssh
 卫视直播	太原教育	wszb	zb-tyjypd
 卫视直播	大同新闻综合	wszb	zb-dtxwzh
-卫视直播	大同公共频道	wszb	zb-dtggpd'
+卫视直播	大同公共频道	wszb	zb-dtggpd
 卫视直播	大同煤都生活	wszb	zb-dtmdsh
 卫视直播	陕西新闻资讯	wszb	zb-xwzx
 卫视直播	陕西都市青春	wszb	zb-dsqc
@@ -1835,6 +1836,7 @@ class Session(object):
         self.aes = None
         self.hmac = None
         self.exp = 0
+        self.key_id = ""
         self.token = ""
         self.tok_exp = 0
         self.load()
@@ -1845,11 +1847,14 @@ class Session(object):
             try:
                 with open(p, "r", encoding="utf-8") as f:
                     o = json.load(f)
-                if o.get("aes") and o.get("hmac") and o.get("exp", 0) > time.time() + 60:
+                if (o.get("aes") and o.get("hmac") and o.get("key_id")
+                        and len(o.get("dev", "")) == 16
+                        and o.get("exp", 0) > time.time() + 60):
                     self.dev = o["dev"]
                     self.aes = bytes.fromhex(o["aes"])
                     self.hmac = bytes.fromhex(o["hmac"])
                     self.exp = o["exp"]
+                    self.key_id = o["key_id"]
                     # 缓存里的 token 绑定账号名：换号后旧 token 直接作废，
                     # 否则 ensure_token 会拿旧账号的 token 继续用（会员状态/权限全错）
                     if o.get("name") == LOGIN_NAME:
@@ -1865,8 +1870,8 @@ class Session(object):
 
     def save(self):
         o = {"dev": self.dev, "aes": self.aes.hex(), "hmac": self.hmac.hex(),
-             "exp": self.exp, "token": self.token, "tok_exp": self.tok_exp,
-             "name": LOGIN_NAME}
+             "exp": self.exp, "key_id": self.key_id,
+             "token": self.token, "tok_exp": self.tok_exp, "name": LOGIN_NAME}
         for p in CACHE_CANDIDATES:
             try:
                 with open(p, "w", encoding="utf-8") as f:
@@ -1876,23 +1881,34 @@ class Session(object):
                 continue
 
     # ---- HTTP ----
-    def _hdrs(self):
-        return {
+    def _hdrs(self, protocol=False, key_id=None):
+        h = {
             "Accept": "application/json", "User-Agent": UA,
-            "X-Device-Id": self.dev, "X-App-Package": PKG,
-            "X-App-Signature": APP_SIG, "X-App-Version-Code": VCODE,
-            "X-App-Version-Name": VNAME, "Content-Type": "application/json",
+            "x-device-id": self.dev, "x-app-package": PKG,
+            "x-app-signature": APP_SIG, "x-app-version-code": VCODE,
+            "x-app-version-name": VNAME, "content-type": "application/json",
         }
+        if protocol:
+            h["x-req-protocol"] = "2"
+        if key_id:
+            h["x-req-key"] = key_id
+        return h
 
-    def _raw(self, method, path, body=None):
-        r = self.s.request(method, BASE + path, data=body, headers=self._hdrs(), timeout=25)
+    def _raw(self, method, path, body=None, headers=None):
+        r = self.s.request(method, BASE + path, data=body,
+                           headers=headers or self._hdrs(), timeout=25)
         return _resp_json(r)
 
     # ---- 握手 ----
     def handshake(self):
         _require_crypto()
-        self.dev = "pc_%d_%09d" % (int(time.time() * 1000), random.randint(0, 999999999))
-        ch = self._raw("GET", "/api/captcha/rotate/init")["data"]["id"]
+        self.dev = os.urandom(8).hex()
+        init = self._raw("GET", "/api/captcha/rotate/init",
+                         headers=self._hdrs(protocol=True))
+        ch = init["data"]["id"]
+        key_id = init["data"].get("key_id", "")
+        if not key_id:
+            raise Exception("握手失败: 未返回 key_id")
         temp = os.urandom(32)
         payload = {
             "temp_key": base64.b64encode(temp).decode(),
@@ -1910,7 +1926,8 @@ class Session(object):
         B = n12 + ct + tag
         body = json.dumps({"data": base64.b64encode(A).decode() + "|" +
                            base64.b64encode(B).decode()}, separators=(",", ":"))
-        j = self._raw("POST", "/api/sync/preferences", body)
+        j = self._raw("POST", "/api/sync/preferences", body,
+                      headers=self._hdrs(key_id=key_id))
         if j.get("code") != 0:
             raise Exception("握手失败: %s" % j.get("msg"))
         blob = base64.b64decode(j["data"])
@@ -1920,6 +1937,7 @@ class Session(object):
         self.aes = base64.b64decode(sk["aes_key"])
         self.hmac = base64.b64decode(sk["hmac_key"])
         self.exp = int(sk.get("expires_at") or (time.time() + 3600))
+        self.key_id = sk.get("key_id") or key_id
         self.token = ""
         self.tok_exp = 0
         self.save()
@@ -1952,6 +1970,7 @@ class Session(object):
         trace = base64.b64encode(os.urandom(16)).decode()
         th = hmac.new(self.hmac, (cipher + ts + trace).encode(), hashlib.sha256).hexdigest()
         h = {"Accept": "application/json", "User-Agent": UA, "X-Req-Id": self.dev,
+             "X-Req-Key": self.key_id,
              "X-Req-Ts": ts, "X-Req-Trace": trace, "X-Req-Token": th,
              "Content-Type": "application/json"}
         payload = json.dumps({"bundle": cipher}, separators=(",", ":")).encode()
