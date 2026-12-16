@@ -25,7 +25,22 @@ import time
 import urllib.parse
 import urllib.request
 
-from base.spider import Spider
+try:
+    from base.spider import Spider
+except Exception:
+    # 高版本软件 / 桌面没有 base.spider 模块时的兜底
+    class Spider(object):
+        def init(self, extend=""):
+            pass
+
+        def getName(self):
+            return "瓜子影视"
+
+        def getDependence(self):
+            return []
+
+        def searchContentPage(self, key, pg="1"):
+            return self.searchContent(key, False, pg)
 
 try:
     from Crypto.Cipher import AES as _AES, PKCS1_v1_5 as _PKCS1
@@ -405,12 +420,23 @@ def _java_hash(s):
 
 
 def _cache_path():
+    """安卓4 电视可能只读：探测第一个真能写的目录，写不了就落到 /tmp"""
     for d in _CACHE_DIRS:
         try:
-            if os.path.isdir(d):
-                return os.path.join(d, "guazi_device2.json")
+            if not os.path.isdir(d):
+                continue
+            t = os.path.join(d, ".gz_probe")
+            with open(t, "w") as f:
+                f.write("1")
+            os.remove(t)
+            return os.path.join(d, "guazi_device2.json")
         except Exception:
-            pass
+            continue
+    try:
+        import tempfile
+        return os.path.join(tempfile.gettempdir(), "guazi_device2.json")
+    except Exception:
+        pass
     return "/tmp/guazi_device2.json"
 
 
@@ -453,6 +479,9 @@ def _pick_hosts(hosts, timeout=3.0):
 
 class Spider(Spider):
     # ---------------- 基础 ----------------
+    def getDependence(self):
+        return []
+
     def getName(self):
         return "瓜子影视"
 
@@ -578,7 +607,10 @@ class Spider(Spider):
             base = self.getProxyUrl(True)
         except Exception:
             base = "proxy://do=py"
-        return base + "&url=" + urllib.parse.quote(url, safe="") + "&type=img"
+        if not base:
+            base = "proxy://do=py"
+        sep = "&" if "?" in base else "?"
+        return base + sep + "url=" + urllib.parse.quote(url, safe="") + "&type=img"
 
     def _make_device(self):
         """嗷呜设备派生: new_key=SHA1(毫秒时间戳+android_id)大写;
@@ -910,7 +942,7 @@ class Spider(Spider):
             filters[c[0]] = fl
         return {"class": classes, "filters": filters}
 
-    def homeContent(self, filter):
+    def homeContent(self, filter=False):
         data = self._fetch_filters()
         if data and isinstance(data, dict) and data.get("class"):
             return data
@@ -944,6 +976,10 @@ class Spider(Spider):
         data = self._api("/App/Index/findMoreVod",
                          {"keywords": str(key).strip(), "order_val": "1"}) or {}
         return {"list": self._vod_list(data.get("list"))}
+
+    def searchContentPage(self, key, pg="1"):
+        """安卓4.x FongMi 引擎走这个方法"""
+        return self.searchContent(key, False, pg)
 
     def _mem_sweep(self):
         """到期条目直接释放, 不等容量淘汰(电视盒 1G 内存)。"""
@@ -1040,7 +1076,7 @@ class Spider(Spider):
         self._mem_set("gz_detail_" + vod_id, vod, 300)
         return {"list": [vod]}
 
-    def playerContent(self, flag, id, vipFlags):
+    def playerContent(self, flag, id, vipFlags=None):
         """嗷呜: Base64 解码 → 按 & 切段, 每段按 = 切成恰好 2 段才保留,
         vod_d_id 改名 vod_id → showOne → 取 url。无候选/探测/弹幕。"""
         result = {"parse": 0, "playUrl": "", "url": ""}
@@ -1087,11 +1123,16 @@ class Spider(Spider):
                 if not isinstance(params, dict):
                     params = {}
             url = str(params.get("url") or "").strip()
-            if not url or params.get("type") != "img":
+            typ = str(params.get("type") or "img")
+            if not url or typ != "img":
                 return [404, "text/plain", b"bad request", {}]
             _gz_log("localProxy img %s" % url[:120])
+            # 回退链：本机代理 → DoH 直连 → 系统 DNS 直连（安卓4 电视 DoH 可能不通）
+            plain = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),
+                urllib.request.HTTPSHandler(context=_CTX))
             openers = ([_proxy_opener(self.proxy_str)]
-                       if self.proxy_str else []) + [_doh_opener()]
+                       if self.proxy_str else []) + [_doh_opener(), plain]
             body = None
             ctype = "image/jpeg"
             last = None
@@ -1100,7 +1141,7 @@ class Spider(Spider):
                     req = urllib.request.Request(
                         url, headers={"User-Agent": "okhttp/3.12.0",
                                       "Accept": "image/*,*/*;q=0.8"})
-                    with opener.open(req, timeout=30) as resp:
+                    with opener.open(req, timeout=12) as resp:
                         body = resp.read()
                         ctype = resp.headers.get("Content-Type") or "image/jpeg"
                     if body:
