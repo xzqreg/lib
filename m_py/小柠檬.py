@@ -17,7 +17,7 @@
   响应 = 信封：base64(A段诱饵) + base64(IV||密文) + base64("xddappsecretkey"+len(A段b64))
         解密后明文前 16 字节不可恢复（JSON 头），用 _rebuild_json 按锚点拼回
 
-依赖：requests + pycryptodome（import Crypto）
+依赖：仅标准库（纯 Python AES-128-CBC + http.client）——高版本软件/安卓4 都能跑
 
 安卓 4.x APK 适配（依据 rev_4k/安卓四依赖.txt）：
   - 运行环境 CPython 3.8.0 / 仅 armeabi-v7a / 无 pip；APK 内置 requests + pycryptodome
@@ -35,19 +35,18 @@ import json
 import os
 import re
 import time
-from urllib.parse import quote
-
-import requests
+import gzip
+import ssl
+import http.client
+from urllib.parse import quote, urljoin, urlsplit
 
 try:
     from base.spider import Spider as BaseSpider
 except Exception:
     BaseSpider = object
 
-try:
-    from Crypto.Cipher import AES
-except Exception:  # pragma: no cover - 安卓4 APK 内置 pycryptodome，正常不会走到
-    AES = None
+# 纯标准库实现（不再依赖 requests / pycryptodome，高版本软件也能跑）
+AES = None
 
 # ============================ 协议常量 ============================
 BASE = 'http://b6cd3b470.xnm102.com:12345'
@@ -77,10 +76,142 @@ FILTER_KEYS = ('class', 'area', 'lang', 'year', 'version', 'state')
 WITH_LIVE = True          # 直播（tid=28）实测有播放地址
 
 
+# ============================ 纯标准库 AES-128-CBC ============================
+def _xt(a):
+    a <<= 1
+    return (a ^ 0x1b) & 0xff if a & 0x100 else a
+
+
+def _gmul(a, b):
+    r = 0
+    for _ in range(8):
+        if b & 1:
+            r ^= a
+        a = _xt(a)
+        b >>= 1
+    return r
+
+
+def _gpow(a, n):
+    r = 1
+    while n:
+        if n & 1:
+            r = _gmul(r, a)
+        a = _gmul(a, a)
+        n >>= 1
+    return r
+
+
+def _mk_sbox():
+    box = [0] * 256
+    for i in range(256):
+        x = _gpow(i, 254) if i else 0
+        s = x
+        for _ in range(4):
+            x = ((x << 1) | (x >> 7)) & 0xff
+            s ^= x
+        box[i] = s ^ 0x63
+    return box
+
+
+_SBOX = _mk_sbox()
+_INV_SBOX = [0] * 256
+for _i, _v in enumerate(_SBOX):
+    _INV_SBOX[_v] = _i
+
+
+def _aes_expand(key):
+    nk = len(key) // 4
+    nr = nk + 6
+    w = [list(key[4 * i:4 * i + 4]) for i in range(nk)]
+    rc = 1
+    for i in range(nk, 4 * (nr + 1)):
+        t = list(w[i - 1])
+        if i % nk == 0:
+            t = t[1:] + t[:1]
+            t = [_SBOX[b] for b in t]
+            t[0] ^= rc
+            rc = _xt(rc)
+        elif nk > 6 and i % nk == 4:
+            t = [_SBOX[b] for b in t]
+        w.append([w[i - nk][j] ^ t[j] for j in range(4)])
+    return w, nr
+
+
+def _aes_block(w, nr, blk):
+    s = [[blk[4 * c + r] ^ w[c][r] for c in range(4)] for r in range(4)]
+    for rnd in range(1, nr + 1):
+        s = [[_SBOX[s[r][c]] for c in range(4)] for r in range(4)]
+        for r in range(1, 4):
+            s[r] = s[r][r:] + s[r][:r]
+        if rnd != nr:
+            for c in range(4):
+                a = [s[r][c] for r in range(4)]
+                s[0][c] = _gmul(a[0], 2) ^ _gmul(a[1], 3) ^ a[2] ^ a[3]
+                s[1][c] = a[0] ^ _gmul(a[1], 2) ^ _gmul(a[2], 3) ^ a[3]
+                s[2][c] = a[0] ^ a[1] ^ _gmul(a[2], 2) ^ _gmul(a[3], 3)
+                s[3][c] = _gmul(a[0], 3) ^ a[1] ^ a[2] ^ _gmul(a[3], 2)
+        for c in range(4):
+            for r in range(4):
+                s[r][c] ^= w[rnd * 4 + c][r]
+    out = bytearray(16)
+    for c in range(4):
+        for r in range(4):
+            out[4 * c + r] = s[r][c]
+    return bytes(out)
+
+
+def _aes_inv_block(w, nr, blk):
+    s = [[blk[4 * c + r] ^ w[nr * 4 + c][r] for c in range(4)] for r in range(4)]
+    for rnd in range(nr - 1, -1, -1):
+        for r in range(1, 4):
+            s[r] = s[r][-r:] + s[r][:-r]
+        s = [[_INV_SBOX[s[r][c]] for c in range(4)] for r in range(4)]
+        for c in range(4):
+            for r in range(4):
+                s[r][c] ^= w[rnd * 4 + c][r]
+        if rnd != 0:
+            for c in range(4):
+                a = [s[r][c] for r in range(4)]
+                s[0][c] = _gmul(a[0], 14) ^ _gmul(a[1], 11) ^ _gmul(a[2], 13) ^ _gmul(a[3], 9)
+                s[1][c] = _gmul(a[0], 9) ^ _gmul(a[1], 14) ^ _gmul(a[2], 11) ^ _gmul(a[3], 13)
+                s[2][c] = _gmul(a[0], 13) ^ _gmul(a[1], 9) ^ _gmul(a[2], 14) ^ _gmul(a[3], 11)
+                s[3][c] = _gmul(a[0], 11) ^ _gmul(a[1], 13) ^ _gmul(a[2], 9) ^ _gmul(a[3], 14)
+    out = bytearray(16)
+    for c in range(4):
+        for r in range(4):
+            out[4 * c + r] = s[r][c]
+    return bytes(out)
+
+
+def _cbc_encrypt(pt, iv):
+    w, nr = _aes_expand(KEY)
+    out = bytearray()
+    prev = iv
+    for off in range(0, len(pt), 16):
+        blk = pt[off:off + 16]
+        x = bytes(a ^ b for a, b in zip(blk, prev))
+        c = _aes_block(w, nr, x)
+        out.extend(c)
+        prev = c
+    return bytes(out)
+
+
+def _cbc_decrypt(ct, iv):
+    w, nr = _aes_expand(KEY)
+    out = bytearray()
+    prev = iv
+    for off in range(0, len(ct), 16):
+        blk = ct[off:off + 16]
+        p = _aes_inv_block(w, nr, blk)
+        out.extend(bytes(a ^ b for a, b in zip(p, prev)))
+        prev = blk
+    return bytes(out)
+
+
 # ============================ 加解密 ============================
 def _need_aes():
-    if AES is None:
-        raise RuntimeError('缺少 AES 实现：安卓4 APK 应内置 pycryptodome（import Crypto）')
+    return
 
 
 def _b64d(s):
@@ -92,14 +223,6 @@ def _b64d(s):
 def _pkcs7(b):
     n = 16 - len(b) % 16
     return b + bytes([n]) * n
-
-
-def _cbc_encrypt(pt, iv):
-    return AES.new(KEY, AES.MODE_CBC, iv).encrypt(pt)
-
-
-def _cbc_decrypt(ct, iv):
-    return AES.new(KEY, AES.MODE_CBC, iv).decrypt(ct)
 
 
 def encrypt_body(pt_bytes):
@@ -171,13 +294,104 @@ def decrypt_envelope(raw):
     return j
 
 
+# ============================ 纯标准库 HTTP 会话（替代 requests） ============================
+class _Resp(object):
+    def __init__(self, status, headers, content, url=''):
+        self.status_code = status
+        self.headers = headers or {}
+        self.content = content or b''
+        self.url = url
+
+    @property
+    def text(self):
+        return self.content.decode('utf-8', 'replace')
+
+    def json(self):
+        return json.loads(self.content.decode('utf-8', 'replace'))
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError('HTTP %d' % self.status_code)
+
+    @property
+    def raw(self):
+        import io as _io
+        return _io.BytesIO(self.content)
+
+    def close(self):
+        pass
+
+
+class _Session(object):
+    def __init__(self):
+        self.headers = {}
+
+    def close(self):
+        pass
+
+    def _req(self, method, url, data=None, headers=None, timeout=20,
+             stream=False, allow_redirects=True, limit=5):
+        h = dict(self.headers)
+        if headers:
+            h.update(headers)
+        u = url
+        for _ in range(max(1, limit)):
+            try:
+                pu = urlsplit(u)
+            except Exception:
+                return _Resp(599, {}, b'', u)
+            scheme = (pu.scheme or 'http').lower()
+            host = pu.hostname
+            if not host:
+                return _Resp(599, {}, b'', u)
+            port = pu.port or (443 if scheme == 'https' else 80)
+            path = pu.path or '/'
+            if pu.query:
+                path += '?' + pu.query
+            try:
+                if scheme == 'https':
+                    ctx = ssl.create_default_context()
+                    ctx.check_hostname = False
+                    ctx.verify_mode = ssl.CERT_NONE
+                    conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
+                else:
+                    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+                conn.request(method, path, body=data, headers=h)
+                r = conn.getresponse()
+                body = r.read()
+                status = r.status
+                hdrs = {k.lower(): v for k, v in r.getheaders()}
+                conn.close()
+            except Exception:
+                return _Resp(599, {}, b'', u)
+            if allow_redirects and status in (301, 302, 303, 307, 308) and hdrs.get('location'):
+                u = urljoin(u, hdrs['location'])
+                if status == 303:
+                    method, data = 'GET', None
+                continue
+            if hdrs.get('content-encoding', '').lower() == 'gzip':
+                try:
+                    body = gzip.decompress(body)
+                except Exception:
+                    pass
+            return _Resp(status, hdrs, body, u)
+        return _Resp(599, {}, b'', u)
+
+    def post(self, url, data=None, timeout=20, **kw):
+        return self._req('POST', url, data=data, timeout=timeout, **kw)
+
+    def get(self, url, timeout=20, headers=None, stream=False, allow_redirects=True, **kw):
+        return self._req('GET', url, data=None, headers=headers, timeout=timeout,
+                         stream=stream, allow_redirects=allow_redirects)
+
+
 class Spider(BaseSpider):
 
     def __init__(self, *args, **kwargs):
         # 安卓壳 / T4 可能传 t4_api、query_params 等额外参数，全部吞掉避免 TypeError
         self.t4_api = kwargs.pop('t4_api', None)
         self.query_params = kwargs.pop('query_params', None)
-        self.session = requests.Session()
+        self.session = _Session()
         self.session.headers.update(HEADERS)
         self._detail_cache = {}
         self._nav_cache = None
@@ -188,7 +402,7 @@ class Spider(BaseSpider):
         return '小柠檬'
 
     def getDependence(self):
-        return ['requests', 'pycryptodome']
+        return []      # 纯标准库，无第三方依赖
 
     def init(self, extend=''):
         self.extend = extend if extend is not None else ''
@@ -505,7 +719,7 @@ class Spider(BaseSpider):
         return ''
 
     def localProxy(self, params):
-        return [404, 'text/plain', '']
+        return [404, 'text/plain', '', {}]
 
     def isVideoFormat(self, url):
         return False
