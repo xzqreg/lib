@@ -204,8 +204,8 @@ MANUAL_LINES = [
      "url": "https://api.52xiaobai.cn/api/parse.php?token=0feaf3cb89a8ca4d9a88807a5954e4d7&url={url}"},
     {"name": "fy4k", "type": "resolve", "key": "fy4k",
      "url": "https://jx4k.fuyingapi.top/api/?key=b142268618539d78bf299b65273cb043&url={url}"},
-    {"name": "fy4k2", "type": "resolve", "key": "fy4k2",
-     "url": "https://jx4k.fuyingapi.top/api/?key=525fd1e92faa70a9d0bea887fdbbe4b3&url={url}"},
+    {"name": "奇点1080", "type": "resolve", "key": "奇点1080",
+     "url": "http://149.88.80.254/api/resolve.php?url={url}"},
     # {"name": "示例线路", "type": "lxyy", "key": "自定义key", "iface": ""},
     # {"name": "示例直链", "type": "direct", "key": "自定义key"},
 ]
