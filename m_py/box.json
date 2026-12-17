@@ -109,28 +109,10 @@
       "filterable": 1
     },
     {
-      "key": "py_iysdq1_spider[采]",
-      "name": "iysdq1_spider[采].py",
-      "type": 3,
-      "api": "./iysdq1_spider[采].py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1
-    },
-    {
       "key": "py_mino秒播[剧]",
       "name": "mino秒播[剧].py",
       "type": 3,
       "api": "./mino秒播[剧].py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1
-    },
-    {
-      "key": "py_央视[播]",
-      "name": "央视[播].py",
-      "type": 3,
-      "api": "./央视[播].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -145,37 +127,10 @@
       "filterable": 1
     },
     {
-      "key": "py_官解[官]",
-      "name": "官解[官].py",
-      "type": 3,
-      "api": "./官解[官].py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1
-    },
-    {
       "key": "py_小柠檬[剧]",
       "name": "小柠檬[剧].py",
       "type": 3,
       "api": "./小柠檬[剧].py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1
-    },
-    {
-      "key": "py_移动4k[盘]",
-      "name": "移动4k[盘].py",
-      "type": 3,
-      "api": "./移动4k[盘].py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1
-    },
-    {
-      "key": "py_耐看点播[采]",
-      "name": "耐看点播[采].py",
-      "type": 3,
-      "api": "./耐看点播[采].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -194,6 +149,51 @@
       "name": "韩小圈[剧].py",
       "type": 3,
       "api": "./韩小圈[剧].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
+      "key": "py_iysdq1_spider[采]",
+      "name": "iysdq1_spider[采].py",
+      "type": 3,
+      "api": "./iysdq1_spider[采].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
+      "key": "py_耐看点播[采]",
+      "name": "耐看点播[采].py",
+      "type": 3,
+      "api": "./耐看点播[采].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
+      "key": "py_移动4k[盘]",
+      "name": "移动4k[盘].py",
+      "type": 3,
+      "api": "./移动4k[盘].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
+      "key": "py_央视[播]",
+      "name": "央视[播].py",
+      "type": 3,
+      "api": "./央视[播].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
+      "key": "py_官解[官]",
+      "name": "官解[官].py",
+      "type": 3,
+      "api": "./官解[官].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
