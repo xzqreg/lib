@@ -42,7 +42,9 @@ PLAYLIST_WINDOW = 16
 HTTP_TIMEOUT = 12
 LINK_IDLE_TIMEOUT = 15.0
 BK_URL_TTL = 300
-ZAP_DEBOUNCE = 10.0
+# 换台防抖对齐 ysp 原版：默认 0（不防抖）。设为 10s 时换台后要先出 1080p
+# 再等 10 秒才升码率，观感就是「点了频道要愣 10 秒」。
+ZAP_DEBOUNCE = 0.0
 
 # ---- 源1 降级 ----
 # 实测 2026-12-04：jce 25312 全频道回 err=0 + 空 url；bk 的 m3u8 仍 200，
@@ -2260,7 +2262,7 @@ class CastResolver(object):
   self.device_wipe_day = ''
   self.device_wipe_count = 0
   self.channel_last_access = {}
-  self.zap_debounce = 10.0
+  self.zap_debounce = ZAP_DEBOUNCE
 
  # ---- 配置 ----
  def configure(self, opts):
@@ -2273,9 +2275,9 @@ class CastResolver(object):
   self.heartbeat_interval = float(opts.get('cast_heartbeat') or 300)
   self.links_per_device = int(opts.get('cast_links') or 6)
   try:
-   self.zap_debounce = float(opts.get('zap_debounce', opts.get('cast_zap_debounce', 10.0)))
+   self.zap_debounce = float(opts.get('zap_debounce', opts.get('cast_zap_debounce', ZAP_DEBOUNCE)))
   except (TypeError, ValueError):
-   self.zap_debounce = 10.0
+   self.zap_debounce = ZAP_DEBOUNCE
   self.device_file = str(opts.get('cast_device_json') or '')
   self.persist = bool(opts.get('cast_persist', False)) and bool(self.device_file)
   self.limiter = CastLimiter(self.refresh_interval, self.jitter)
@@ -2989,6 +2991,11 @@ def _cast_slug(slug):
 def _has_cast(slug):
  return bool(CHANNEL_MAP.get(_base_slug(slug), {}).get('cast'))
 
+# jce 25312 通道实测已整体降级（全频道 err=0 + 空 url），每次刷新先试 jce 只会
+# 白烧一次 0.7s 节流 + 请求超时，卫视首帧就卡在这。默认全部频道直连 bk，
+# 跳过死掉的 jce；若上游恢复，把 USE_JCE 改 True 即可回到 jce→bk 双通道。
+USE_JCE = False
+
 FORCE_BK = {'cctv11', 'cctv12', 'cctv14', 'cctv15', 'cctv16', 'cctv164k',
  'cctv17', 'cctv4k', 'cctvfyjc', 'cctvdyjc', 'cctvhjjc'}
 
@@ -3145,7 +3152,9 @@ CHANNEL_STATE = {}
 for c in CHANNELS:
  slug, name, sid, pid, defn, live_id = c[0], c[1], c[2], c[3], c[4], c[5]
  if sid and pid:
-  native_mode = 'bk' if slug in FORCE_BK else 'jce'
+  # jce 25312 通道实测已整体降级（全频道 err=0 + 空 url），先试 jce 只会白烧
+  # 一次 0.7s 节流 + 请求超时——卫视首帧就卡在这。USE_JCE=False 时全部直连 bk。
+  native_mode = 'bk' if (not USE_JCE or slug in FORCE_BK) else 'jce'
   CHANNEL_STATE[slug] = _ChannelState(slug, name, sid, pid, defn, native_mode)
  if live_id:
   CHANNEL_STATE[slug + CAST_SLUG_SUFFIX] = _ChannelState(
@@ -3805,7 +3814,10 @@ def _prefetch_segments(ch):
     for t in threads:
      t.join(timeout=13)
     time.sleep(_PREFETCH_DELAY)
-  threading.Thread(target=dispatch, daemon=True).start()
+
+ # 注意：这里不能在 dispatch 内再起 dispatch（会造成线程自我复制的无限递归，
+ # 每轮预取都多出一条常驻线程，越播越慢、配额被自己烧光）。
+ threading.Thread(target=dispatch, daemon=True).start()
 
 
 def _refresh_once(ch):
@@ -4647,17 +4659,13 @@ class Spider(BaseSpider):
             ready = bool(ch.order)
         if not ready:
             _start_channel(ch)
-            # 冷启动探测窗口：源1 两路都废时约 1-2s 就能判定，不必等满 self.wait
-            deadline = time.time() + min(4.0, self.wait)
-            while time.time() < deadline:
-                if ch.native_dead or ch.order:
-                    break
-                time.sleep(0.1)
         if ch.native_dead and not ch.castable and not ch.order:
             # 源1 已废且无投屏通道：快速失败，交给壳端提示而不是让播放器干等
             return [503, "text/plain; charset=utf-8",
                 "央视频: 该频道当前不可用（源1 失效且无投屏通道）%s"
                 % ((ch.native_dead_reason or "")[:80])]
+        # 直接等首帧：bk 取列表实测 ~1s，原来先探测 2.5s 再等 wait，卫视白等一段。
+        # cast 频道建会话慢，用 cast_wait。
         timeout = self.cast_wait if (ch.mode == "cast" or ch.native_dead) else self.wait
         owner = self._first_ready(candidates, timeout)
         if owner is None:
@@ -4673,7 +4681,7 @@ class Spider(BaseSpider):
                 with ch.lock:
                     if ch.order:
                         return ch
-            time.sleep(0.15)
+            time.sleep(0.05)
         for ch in channels:
             with ch.lock:
                 if ch.order:
@@ -5031,12 +5039,14 @@ class Spider(BaseSpider):
 
     def init(self, extend=''):
         self.extend = extend or ''
-        # yangshipin Spider.init 的属性集（chain 代码引用这些）
-        self.logo_mode = 'proxy'
+        # 对齐 ysp 原版：台标走直连（不走代理，少一次本地转发）
+        self.logo_mode = 'direct'
         self.live_mode = 'proxy'
         self.cast_entries = False
-        self.wait = 12.0
-        self.cast_wait = 20.0
+        # 等待预算收紧：源1 冷启动 1-2s 就能判死，没必要让播放器空等 12s；
+        # cast 建会话实测 5-8s 够，20s 只会让失败场景卡更久。
+        self.wait = 6.0
+        self.cast_wait = 12.0
         try:
             TS_CACHE.configure(200)
         except Exception:
@@ -5047,6 +5057,11 @@ class Spider(BaseSpider):
             pass
         try:
             _NET.bind(self)
+        except Exception:
+            pass
+        # 后台预建 cast 设备会话：首个频道不用再等握手（ysp 的 prepare 同样只建会话不拉流）
+        try:
+            CAST.prepare()
         except Exception:
             pass
 
