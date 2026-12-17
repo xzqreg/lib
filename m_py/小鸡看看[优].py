@@ -610,9 +610,12 @@ class Spider(_BaseSpider):
                                 global _VIP_BLOCKED
                                 if not _VIP_BLOCKED:
                                     _VIP_BLOCKED = True
-                                    print("[xjk] decode 403：账号当前无 VIP。"
-                                          "手机 App 里看一次 30s 广告（给 8 小时），"
-                                          "源的 _auto_login 会自动换新 token")
+                                    print("[xjk] decode 403：账号当前无 VIP，后台自动领取中（约 45 秒）")
+                                    try:
+                                        import threading as _th
+                                        _th.Thread(target=claim_vip, daemon=True).start()
+                                    except Exception:
+                                        pass
                             break
                         txt = body.decode("utf-8", "replace").strip()
                         if not txt.startswith("{"):
@@ -1219,13 +1222,24 @@ class Spider(_BaseSpider):
 
 # ---------------- 启动时自动卡密兑换 ----------------
 def _vip_left():
-    """当前生效 VIP 的到期时间（空串表示没有）。"""
+    """当前生效 VIP 的到期时间（空串表示没有/已过期）。"""
     try:
         s = Spider()
         d = s._api("/api.php/app/analytics/vip_status",
                    {"uuid": VIP_DEVICE or DEVICE}, ok_codes=(0, 1, 200))
         if isinstance(d, dict):
-            return d.get("effective_vip_expired_at") or ""
+            v = d.get("effective_vip_expired_at") or ""
+            if not v:
+                return ""
+            try:
+                import datetime
+                dt = datetime.datetime.strptime(str(v)[:19], "%Y-%m-%d %H:%M:%S")
+                now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+                if dt <= now:
+                    return ""
+            except Exception:
+                pass
+            return v
     except Exception:
         pass
     return ""
@@ -1284,9 +1298,11 @@ def _claim_post(path, body):
 
 
 def claim_vip():
-    """纯协议领 VIP：连发 3 次「看了没看完」，服务端第 3 次发 3 天（实测）。"""
+    """纯协议领 VIP：连发 3 次「看了没看完」，服务端第 3 次发放。"""
+    global _VIP_BLOCKED
     try:
         if _vip_left():
+            _VIP_BLOCKED = False
             return _vip_left()
         for i in range(3):
             j = _claim_post("/api.php/app/reward/order/start",
@@ -1314,6 +1330,7 @@ def claim_vip():
             print("[xjk] 领 VIP %d/3: %s" % (i + 1, r.get("msg", "")))
             d = r.get("data") or {}
             if d.get("status") == "granted":
+                _VIP_BLOCKED = False
                 rw = d.get("reward") or {}
                 return rw.get("vip_expired_at") or _vip_left()
     except Exception as e:
