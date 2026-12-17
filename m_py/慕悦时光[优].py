@@ -1839,6 +1839,7 @@ class Session(object):
         self.key_id = ""
         self.token = ""
         self.tok_exp = 0
+        self._vip_checked = False
         self.load()
 
     # ---- 缓存 ----
@@ -2020,6 +2021,33 @@ class Session(object):
         self.tok_exp = 0
         return self.login()
 
+    def try_claim_vip(self):
+        """首次使用源时查一次会员状态；可领则调 vv/callback 领取，之后不再重复"""
+        if self._vip_checked:
+            return
+        self._vip_checked = True
+        try:
+            st = self.rpc("GET", "/api/vip/status")
+            sc = self.rpc("GET", "/api/vip/reward/check")
+            data = sc.get("data") or {}
+            print("[muyue] VIP=%s 可领=%s" % (
+                (st.get("data") or {}).get("is_vip"),
+                data.get("can_get_reward")), flush=True)
+            if not data.get("can_get_reward"):
+                return
+            if not self.token:
+                return
+            p = self.token.split(".")[1]
+            p += "=" * (-len(p) % 4)
+            uid = json.loads(base64.urlsafe_b64decode(p)).get("uid")
+            if not uid:
+                return
+            res = self.rpc("POST", "/api/vv/callback", "",
+                           json.dumps({"user_id": str(uid)}, separators=(",", ":")))
+            print("[muyue] 领取结果=%s" % json.dumps(res, ensure_ascii=False), flush=True)
+        except Exception as e:
+            print("[muyue] 自动领VIP失败: %s" % e, flush=True)
+
 
 # --------------------------------------------------------------------------- 解析
 def parse_items(data):
@@ -2089,6 +2117,7 @@ class Spider(_BaseSpider):
         if _SESS is None:
             _SESS = Session()
             _SESS.ensure_token()
+            _SESS.try_claim_vip()
         return _SESS
 
     def _safe(self, fn, default):
