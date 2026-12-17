@@ -464,19 +464,9 @@
       }
     },
     {
-      "name": "奇点",
+      "name": "yunjx",
       "type": 0,
-      "url": "http://149.88.80.254/api/resolve.php?url=",
-      "ext": {
-        "header": {
-          "user-agent": "Mozilla/5.0 (Linux; Android 13; V2049A Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36"
-        }
-      }
-    },
-    {
-      "name": "fy4k2",
-      "type": 0,
-      "url": "https://jx4k.fuyingapi.top/api/?key=525fd1e92faa70a9d0bea887fdbbe4b3&url=",
+      "url": "https://yparse.ik9.cc/index.php?url=",
       "ext": {
         "header": {
           "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
