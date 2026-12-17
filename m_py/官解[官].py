@@ -519,6 +519,7 @@ class TxAdapter:
     ]
     HOSTS = [
         "https://cj.tianwe.cn",
+        "http://testip.tianwe.cn",
     ]
     _best_host = None
     _best_host_ts = 0
@@ -542,7 +543,7 @@ class TxAdapter:
             def probe(host):
                 try:
                     t0 = time.time()
-                    r = self.session.get(host + path, timeout=8)
+                    r = self.session.get(host.rstrip("/") + path, timeout=8)
                     dt = time.time() - t0
                     if r.status_code == 200:
                         d = r.json()
@@ -568,7 +569,7 @@ class TxAdapter:
 
     def _try(self, host, path):
         try:
-            r = self.session.get(host + path, timeout=8)
+            r = self.session.get(host.rstrip("/") + path, timeout=8)
             if r.status_code == 200:
                 d = r.json()
                 if isinstance(d, dict) and d.get("list"):
