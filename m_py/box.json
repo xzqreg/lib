@@ -207,19 +207,11 @@
   ],
   "doh": [
     {
-      "name": "OpenDNS",
-      "url": "https://dns.www.opendns.com/dns-query",
+      "name": "阿里",
+      "url": "https://dns.alidns.com/dns-query",
       "ips": [
-        "208.67.222.222",
-        "208.67.220.220"
-      ]
-    },
-    {
-      "name": "114",
-      "url": "https://dns.114dns.com/dns-query",
-      "ips": [
-        "114.114.114.114",
-        "114.114.115.115"
+        "223.6.6.6",
+        "223.5.5.5"
       ]
     },
     {
@@ -230,16 +222,16 @@
       ]
     },
     {
-      "name": "阿里",
-      "url": "https://dns.alidns.com/dns-query",
-      "ips": [
-        "223.6.6.6",
-        "223.5.5.5"
-      ]
-    },
-    {
       "name": "360",
       "url": "https://doh.360.cn/dns-query"
+    },
+    {
+      "name": "OpenDNS",
+      "url": "https://doh.opendns.com/dns-query",
+      "ips": [
+        "208.67.222.222",
+        "208.67.220.220"
+      ]
     },
     {
       "name": "Google",
@@ -261,23 +253,15 @@
     },
     {
       "name": "AdGuard",
-      "url": "https://dns.adguard.com/dns-query",
+      "url": "https://dns.adguard-dns.com/dns-query",
       "ips": [
         "94.140.14.140",
         "94.140.14.141"
       ]
     },
     {
-      "name": "DNSWatch",
-      "url": "https://resolver2.dns.watch/dns-query",
-      "ips": [
-        "84.200.69.80",
-        "84.200.70.40"
-      ]
-    },
-    {
       "name": "Quad9",
-      "url": "https://dns.quad9.net/dns-quer",
+      "url": "https://dns.quad9.net/dns-query",
       "ips": [
         "9.9.9.9",
         "149.112.112.112"
@@ -486,6 +470,16 @@
       "ext": {
         "header": {
           "user-agent": "Mozilla/5.0 (Linux; Android 13; V2049A Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36"
+        }
+      }
+    },
+    {
+      "name": "fy4k2",
+      "type": 0,
+      "url": "https://jx4k.fuyingapi.top/api/?key=525fd1e92faa70a9d0bea887fdbbe4b3&url=",
+      "ext": {
+        "header": {
+          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
       }
     }
