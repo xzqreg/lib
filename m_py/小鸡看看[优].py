@@ -1006,20 +1006,35 @@ class Spider(_BaseSpider):
             got = self._playback_all(vid)
         except Exception as e:
             print("[xjk] playback", e)
+        if not got:
+            for _ in range(2):          # 全线路分集偶发抖动 → 重试，别让整批线路消失
+                time.sleep(0.4)
+                try:
+                    got = self._playback_all(vid) or {}
+                except Exception:
+                    got = {}
+                if got:
+                    break
+        src_inline = {}
+        for s in srcs:
+            _fw = s.get("from")
+            if _fw and s.get("episodes"):
+                src_inline[_fw] = s.get("episodes")
         for f in order:
-            eps = got.get(f) or []
+            eps = got.get(f) or src_inline.get(f) or []
             if not eps and f == sel_from:
                 eps = sel.get("episodes") or []
             if not eps:
                 continue
             lines.append((names.get(f) or f, f, eps))
 
-        # 线路排序：含 4K 的线路优先（画质最高），qsvip 疑似失效压到末尾并标注
-        def _rank(f):
-            if "4K" in f:
+        # 线路排序：显示名含 4K 的优先（画质最高），qsvip 疑似失效压到末尾并标注
+        def _rank(item):
+            nm, f, _eps = item
+            if "4k" in (str(nm) + " " + str(f)).lower():
                 return -1
             return 1 if f == "qsvip" else 0
-        lines.sort(key=lambda x: _rank(x[1]))
+        lines.sort(key=_rank)
         for idx, (nm, f, eps) in enumerate(lines):
             if f == "qsvip":
                 lines[idx] = ("%s(可能失效)" % nm, f, eps)
