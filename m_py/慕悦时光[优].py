@@ -2291,6 +2291,11 @@ class Spider(_BaseSpider):
                 continue
             froms.append(gname)
             urls.append("#".join(parts))
+        if any("4K" in n.upper() for n in froms):
+            order = sorted(range(len(froms)),
+                           key=lambda i: 0 if "4K" in froms[i].upper() else 1)
+            froms = [froms[i] for i in order]
+            urls = [urls[i] for i in order]
         vod = {
             "vod_id": str(vod_id),
             "vod_name": d.get("vod_name") or "",
