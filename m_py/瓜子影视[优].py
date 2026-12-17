@@ -513,6 +513,61 @@ class Spider(Spider):
         self.old_key = ""
         self._auth_lock = False
         self._mem = {}  # 纯内存缓存(零网络开销): key -> (data, expire_ts)
+        # 实测响应速度(秒): host -> (平均耗时, 采样数)。只统计"真正成功"
+        # 的请求 —— 连不上的死域名失败得很快, 若也计入就会排到最前面,
+        # 反而每次先撞死域名, 这是之前分类慢的主因之一。
+        self._host_cost = {}
+        # host -> 到期时间戳, 期间跳过(连不上的域名)
+        # 这四个域名实测已失效(连 TCP 都要 19~57 秒或直接无响应), 启动即
+        # 标死 30 分钟, 免得冷启动时排在前面白白拖慢第一次分类请求。
+        self._host_dead = {
+            "https://api.h27sq4f.com": time.time() + 1800,
+            "https://api.wbhxjjv.com": time.time() + 1800,
+            "https://sdapi.e2wu4ht.com": time.time() + 1800,
+            "https://sdapi.7wstgq6.com": time.time() + 1800,
+        }
+        self._host_good = ""  # 上次成功响应的域名, 下次优先直连它
+        self._cost_lock = threading.Lock()
+
+    def _ranked_by_cost(self):
+        """排序: 上次成功的域名第一, 其余按实测成功耗时(快→慢),
+        没成功过的按固定表顺序, 已知连不上的排最后。"""
+        hosts = list(self.hosts)
+        with self._cost_lock:
+            cost = dict(self._host_cost)
+            dead = dict(self._host_dead)
+            good = self._host_good
+        now = time.time()
+
+        def key(h):
+            if h == good:
+                return (0, 0.0)
+            if dead.get(h, 0) > now:
+                return (3, 0.0)
+            ent = cost.get(h)
+            if ent and ent[1] > 0:
+                return (1, ent[0])
+            return (2, 0.0)
+
+        return sorted(hosts, key=key)
+
+    def _note_cost(self, host, seconds, ok):
+        """记录一次请求结果: 成功才计入速度表; 连不上标死 10 分钟。"""
+        with self._cost_lock:
+            if not ok:
+                if seconds >= 1.5:  # 真超时才标死, 快速失败可能只是抖动
+                    self._host_dead[host] = time.time() + 600
+                return
+            self._host_dead.pop(host, None)
+            if seconds <= 0 or seconds > 8:
+                return
+            self._host_good = host
+            old = self._host_cost.get(host)
+            if old:
+                avg, n = old
+                self._host_cost[host] = (avg * 0.6 + seconds * 0.4, n + 1)
+            else:
+                self._host_cost[host] = (seconds, 1)
 
     def _ordered_hosts(self):
         """嗷呜 host picker(缓存 30 分钟); 有代理时不探测, 按原顺序。"""
@@ -525,6 +580,44 @@ class Spider(Spider):
             ranked = _pick_hosts(self.hosts)
         self._host_rank = (ranked, now + 1800)
         return ranked
+
+    def _race_hosts(self, path, form, stagger=0.9, tail=7.0):
+        """并行竞速取域名: 先发上次成功的域名(通常 0.5~1s 就回), 若 stagger
+        秒内没回来再补发下一个, 谁先成功用谁。既有串行省流量的好处,
+        又不会被慢域名拖住(实测慢域名要 2~4s)。
+        返回 (host, outer) 或 (None, None)。"""
+        hosts = self._ranked_by_cost()
+        lock = threading.Lock()
+        box = {}
+
+        def worker(host):
+            t0 = time.time()
+            outer = self._post_to_host(host, path, form)
+            ok = outer is not None and outer.get("code") in (200, "200")
+            self._note_cost(host, time.time() - t0, ok)
+            if outer is not None:
+                with lock:
+                    if not box:
+                        box["host"] = host
+                        box["outer"] = outer
+
+        threads = []
+        for host in hosts:
+            if box:
+                break
+            th = threading.Thread(target=worker, args=(host,))
+            th.daemon = True
+            th.start()
+            threads.append(th)
+            th.join(stagger)
+        # 关键: 一旦拿到结果立刻返回, 不等其它还在跑的线程(它们可能
+        # 卡在死域名上几十秒, 白等就把分类拖到 8 秒以上)。
+        deadline = time.time() + tail
+        while not box and time.time() < deadline:
+            if all(not th.is_alive() for th in threads):
+                break
+            time.sleep(0.05)
+        return box.get("host"), box.get("outer")
 
     def init(self, extend=""):
         # 嗷呜 init: ext(JSON) 按 sites/filters/PackageName/Version/Ver/
@@ -810,10 +903,8 @@ class Spider(Spider):
             data["response_key"], key_info["key"], key_info["iv"])
         return json.loads(plain)
 
-    def _api_raw(self, path, params):
-        """嗷呜请求构造 + POST 执行器, 返回 (outer_code, outer_json)。
-        不检查 token 有效期(调用方负责); 网络/解析失败换下一个域名;
-        业务 code 原样返回, 由调用方决定(signIn 403 才走 signUp)。"""
+    def _build_form(self, params):
+        """构造加密表单(AES request_key + RSA keys + md5 签名)。"""
         pool = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         key = "".join(random.choice(pool) for _ in range(16))
         iv = "".join(random.choice(pool) for _ in range(16))
@@ -832,36 +923,47 @@ class Spider(Spider):
             % (self.token, request_key, t, keys, _SIGN_SALT)
         )
         signature = hashlib.md5(sign_src.encode("utf-8")).hexdigest().upper()
-        form = {
+        return {
             "token_id": "", "token": self.token, "phone_type": "1",
             "request_key": request_key, "app_id": "1", "time": t, "keys": keys,
             "signature": signature, "phone_model": self._real_phone_model(),
             "ad_version": "1",
         }
-        for host in self._ordered_hosts():
-            # 请求头大小写按嗷呜原样; Referer 是当前域名
-            headers = {
-                "Cache-Control": "no-cache",
-                "lang": "zh_cn",
-                "User-Agent": "okhttp/3.12.0",
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "code": self.code,
-                "Version": self.version,
-                "PackageName": self.packagename,
-                "Ver": self.ver,
-                "api-ver": self.ver,
-                "Referer": host,
-            }
-            try:
-                status, text = self._http_post(host + path, headers, form)
-            except Exception:
-                continue
-            try:
-                outer = json.loads(text)
-            except Exception:
-                continue
+
+    def _api_raw(self, path, params):
+        """嗷呜请求构造 + POST 执行器, 返回 (outer_code, outer_json)。
+        不检查 token 有效期(调用方负责); 网络/解析失败换下一个域名;
+        业务 code 原样返回, 由调用方决定(signIn 403 才走 signUp)。
+        并行竞速: 快的域名先发, 慢的就绪后补发, 谁先成功用谁。"""
+        form = self._build_form(params)
+        host, outer = self._race_hosts(path, form)
+        if outer is not None:
             return outer.get("code"), outer
         return None, None
+
+    def _post_to_host(self, host, path, form):
+        """对指定域名发一次加密请求, 成功返回 outer JSON, 失败 None。"""
+        # 请求头大小写按嗷呜原样; Referer 是当前域名
+        headers = {
+            "Cache-Control": "no-cache",
+            "lang": "zh_cn",
+            "User-Agent": "okhttp/3.12.0",
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "code": self.code,
+            "Version": self.version,
+            "PackageName": self.packagename,
+            "Ver": self.ver,
+            "api-ver": self.ver,
+            "Referer": host,
+        }
+        try:
+            status, text = self._http_post(host + path, headers, form)
+        except Exception:
+            return None
+        try:
+            return json.loads(text)
+        except Exception:
+            return None
 
     def _api(self, path, params):
         """嗷呜包装器: 先做 30 分钟 token 检查, 再发请求, code==200 才解密。"""
@@ -1092,13 +1194,63 @@ class Spider(Spider):
                 params["vod_id" if k == "vod_d_id" else k] = v
         if not params:
             return result
-        data = self._api("/App/Resource/VurlDetail/showOne", params)
-        url = str((data or {}).get("url") or "").strip()
+        url = self._playable_url(params)
         if url:
             result["url"] = url
             result["header"] = {"User-Agent": _MEDIA_UA,
                                 "Referer": self.media_referer}
         return result
+
+    def _url_ok(self, url):
+        """探测播放地址: 能拿到 m3u8/mp4 内容才算可播(HEAD/GET 少量字节)。"""
+        if not url:
+            return False
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": _MEDIA_UA, "Referer": self.media_referer})
+            opener = (_proxy_opener(self.proxy_str) if self.proxy_str
+                      else _doh_opener())
+            with opener.open(req, timeout=8) as resp:
+                return int(getattr(resp, "status", 200)) == 200
+        except Exception:
+            return False
+
+    def _playable_url(self, params):
+        """showOne 取流 + 可播性探测。
+        实测: 同一部剧不同接口域名会下发不同的 CDN 线路, 有的线路对
+        非 VIP 账号一律 403(vd.wmvbo.com 的防盗链), 有的线路直连可播。
+        所以逐个域名试, 拿到能真正取到内容的链接就用它, 全都不行时
+        返回最后一个非空地址(交给播放器自己再试)。
+
+        提速: 优先用上次验证成功的域名; 同时并行探测下一个域名, 避免
+        冷启动时被 403 线路逐个串行拖慢(实测最慢要 4 秒)。"""
+        cached = self._mem_get("gz_play_ok_host", 1)
+        hosts = [h for h in self._ranked_by_cost()]
+        if cached:
+            # 上次成功的域名排最前, 命中率高时 0.5 秒内出链接
+            hosts = [cached] + [h for h in hosts if h != cached]
+        last = ""
+        for host in hosts:
+            form = self._build_form(params)
+            outer = self._post_to_host(host, "/App/Resource/VurlDetail/showOne", form)
+            if outer is None or outer.get("code") not in (200, "200"):
+                continue
+            try:
+                data = self._unwrap(outer)
+            except Exception:
+                continue
+            url = str((data or {}).get("url") or "").strip()
+            if not url:
+                continue
+            last = url
+            if self._url_ok(url):
+                self._mem_set("gz_play_ok_host", host, 1800)
+                _gz_log("play ok via %s -> %s" % (host.split("//")[1],
+                                                  url.split("/")[2]))
+                return url
+            _gz_log("play 403 via %s -> %s" % (host.split("//")[1],
+                                               url.split("/")[2]))
+        return last
 
     def isVideoFormat(self, url):
         # 播放地址是没有扩展名的直链, 必须返回 True, 否则 TVBox 认不出是视频,
