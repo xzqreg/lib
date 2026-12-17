@@ -519,7 +519,6 @@ class TxAdapter:
     ]
     HOSTS = [
         "https://cj.tianwe.cn",
-        "http://tianwei.qzz.io",
     ]
     _best_host = None
     _best_host_ts = 0
