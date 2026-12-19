@@ -100,6 +100,15 @@
       "filterable": 1
     },
     {
+      "key": "py_owldrama[优]",
+      "name": "owldrama[优].py",
+      "type": 3,
+      "api": "./owldrama[优].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
       "key": "py_ik4k[剧]",
       "name": "ik4k[剧].py",
       "type": 3,
