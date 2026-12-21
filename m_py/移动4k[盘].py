@@ -54,7 +54,22 @@ YN_INFO = ("https://share-kd-njs.yun.139.com/yun-share/richlifeApp/devapp/"
 YN_CONTENT = ("https://share-kd-njs.yun.139.com/yun-share/richlifeApp/devapp/"
               "IOutLink/getContentInfoFromOutLink")
 
-COLS = [("1", "电影"), ("2", "电视剧"), ("3", "动漫")]
+COLS = [
+    ("1", "电影"),
+    ("10", "短剧"),
+    ("2", "电视剧"),
+    ("3", "动漫"),
+    ("9", "经典电影"),
+    ("8", "综艺"),
+    ("4", "影视合集"),
+    ("6", "纪录片"),
+    ("7", "音乐"),
+    ("5", "学习"),
+]
+
+# 这些栏目有年份/类型/地区筛选；结果缓存 1 小时，避免每次首页都请求
+_FILTER_COLS = ("1", "2", "3", "9", "6", "5")
+_FILTER_CACHE = {"ts": 0, "data": {}}
 
 # 139 目录缓存: walk 结果按分享链接缓存 10 分钟, 避免重复展开
 _YNCACHE = {}
@@ -216,10 +231,39 @@ class Spider(BaseSpider):
         return ""
 
     # ── 接口 ──────────────────────────────────
+    def _get_filters(self):
+        now = time.time()
+        if _FILTER_CACHE["data"] and now - _FILTER_CACHE["ts"] < 3600:
+            return _FILTER_CACHE["data"]
+        filters = {}
+        for tid in _FILTER_COLS:
+            try:
+                d = self._post("/vidsite/vs/qryColumnCategory",
+                               {"columnId": int(tid)}).get("data") or {}
+            except Exception:
+                d = {}
+            fl = []
+            for key, label, arr in (("time", "年份", d.get("timeCate") or []),
+                                    ("type", "类型", d.get("typeCate") or []),
+                                    ("region", "地区", d.get("regionCate") or [])):
+                if not arr:
+                    continue
+                vals = [{"n": "全部", "v": "0"}]
+                for x in sorted(arr, key=lambda z: z.get("sortNo") or 0):
+                    if x.get("name") is not None and x.get("id") is not None:
+                        vals.append({"n": str(x.get("name")), "v": str(x.get("id"))})
+                if len(vals) > 1:
+                    fl.append({"key": key, "name": label, "value": vals})
+            if fl:
+                filters[tid] = fl
+        _FILTER_CACHE["ts"] = now
+        _FILTER_CACHE["data"] = filters
+        return filters
+
     def homeContent(self, filter):
         return {
             "class": [{"type_id": a, "type_name": b} for a, b in COLS],
-            "filters": {}
+            "filters": self._get_filters()
         }
     def homeVideoContent(self):
         out = []
@@ -241,9 +285,24 @@ class Spider(BaseSpider):
                 break
         return {"list": out}
     def categoryContent(self, tid, pg, filter, extend):
+        if isinstance(extend, str):
+            try:
+                extend = json.loads(extend) if extend.strip().startswith("{") else {}
+            except Exception:
+                extend = {}
+        if not isinstance(extend, dict):
+            extend = {}
+
+        def _id(k):
+            try:
+                return int(extend.get(k) or 0)
+            except Exception:
+                return 0
+
         page = int(pg or 1)
         d = self._post("/vidsite/vs/qryPageColumnVideo", {
-            "columnId": int(tid), "cateIdList": [0, 0, 0],
+            "columnId": int(tid),
+            "cateIdList": [_id("time"), _id("type"), _id("region")],
             "pageIndex": page, "pageSize": 9}).get("data") or {}
         out = [self._card(x) for x in (d.get("list") or [])]
         return {"list": out, "page": page,
@@ -316,13 +375,38 @@ class Spider(BaseSpider):
                            "Referer": "https://yun.139.com/"}}
 
 
-    def searchContent(self, key, quick, pg):
+    def searchContent(self, key, quick, pg=1):
+        try:
+            page = max(1, int(pg or 1))
+        except Exception:
+            page = 1
         d = self._post("/vidsite/vs/qryPageColumnVideo",
-                       {"columnId": 0, "cateIdList": [0, 0, 0], "pageIndex": 1,
+                       {"columnId": 0, "cateIdList": [0, 0, 0], "pageIndex": page,
                         "pageSize": 9, "searchKey": key}).get("data") or {}
         out = [self._card(x) for x in (d.get("list") or [])]
-        return {"list": out, "page": 1, "pagecount": 1, "limit": 9,
-                "total": int(d.get("total") or len(out))}
+        return {"list": out, "page": page,
+                "pagecount": max(1, int(d.get("pages") or 1)),
+                "limit": 9, "total": int(d.get("total") or len(out))}
+
+    def searchContentPage(self, *args, **kwargs):
+        key = args[0] if len(args) > 0 else kwargs.get("key", "")
+        quick = False
+        pg = "1"
+        if len(args) >= 3:
+            quick, pg = args[1], args[2]
+        elif len(args) == 2:
+            v = args[1]
+            if isinstance(v, int) or (isinstance(v, str) and v.isdigit()):
+                pg = v
+            else:
+                quick = v
+        else:
+            quick = kwargs.get("quick", False)
+            pg = kwargs.get("pg", kwargs.get("page", "1"))
+        return self.searchContent(key, quick, pg)
+
+    def getDependence(self):
+        return []
 
     def isVideoFormat(self, url):
         return any(s in str(url).lower() for s in (".m3u8", ".mp4"))
