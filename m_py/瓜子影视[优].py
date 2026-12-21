@@ -78,6 +78,19 @@ _ADULT_RE = re.compile(
     re.I)
 _CTX = ssl._create_unverified_context()  # 嗷呜 OkHttp 是 trust-all, 不校验
 
+# 封面图优化(实测 2026-12-21):
+# 本源接口给的封面是 images.67c6c7a.com 上的 1.8~2MB 原图, 而且这个域名
+# 在移动网络下经常整个不可达(日志里 386 次封面请求失败 237 次, 61%)。
+# 同一张图在 img2.ms39pn.com 上也有(路径完全一致), 该域名是 Cloudflare,
+# 可达性好, 并且支持 /cdn-cgi/image/ 压缩 —— 压到 height=260 后单张只有
+# 10~17KB(原图 1.8MB, 差 100 倍以上)。所以封面统一改走这个域名 + 压缩。
+# 万一某张图在备用域名上没有, 播放器会显示占位图, 不影响列表使用。
+_PIC_HOST_MAP = {
+    "images.67c6c7a.com": "img2.ms39pn.com",
+}
+_PIC_CDN_PREFIX = "/cdn-cgi/image/quality=80,height=260"
+_PIC_FAST_HOST = "img2.ms39pn.com"
+
 # 本机代理端口探测(壳子 Python 不走系统 VPN, 需显式接管, 参照 YouTube 源):
 # 依次试常用手机 VPN 代理端口, 第一个能连通的即用, 之后所有请求都走它。
 # 只缓存扫到的代理; 没扫到不缓存, 下次打开源再扫一次(VPN 可能后开)。
@@ -477,6 +490,31 @@ def _pick_hosts(hosts, timeout=3.0):
     return ranked
 
 
+def _fast_pic(url):
+    """把封面地址换成"可达 + 已压缩"的 CDN 版本。
+
+    本源封面原图在 images.67c6c7a.com, 单张 1.8~2MB, 且该域名在移动网络
+    下经常整段不可达(实测失败率 61%)。同一张图在 img2.ms39pn.com 上路径
+    完全一致, 走 /cdn-cgi/image/ 压缩后只有 10~17KB。
+    转换失败(域名不在表里 / 路径异常)时原样返回, 不影响使用。
+    """
+    try:
+        p = urllib.parse.urlsplit(url)
+        host = (p.hostname or "").lower()
+        new_host = _PIC_HOST_MAP.get(host)
+        if not new_host:
+            return url
+        path = p.path or "/"
+        # 已经是压缩路径就不重复套
+        if path.startswith(_PIC_CDN_PREFIX):
+            return url
+        return "%s://%s%s%s%s" % (
+            "https", new_host, _PIC_CDN_PREFIX, path,
+            ("?" + p.query) if p.query else "")
+    except Exception:
+        return url
+
+
 class Spider(Spider):
     # ---------------- 基础 ----------------
     def getDependence(self):
@@ -528,6 +566,20 @@ class Spider(Spider):
         }
         self._host_good = ""  # 上次成功响应的域名, 下次优先直连它
         self._cost_lock = threading.Lock()
+        # 封面是否走壳的本地代理。默认 False —— 直接返回原图地址, 让播放器
+        # 自己的图片栈去下(并行 + 自带磁盘缓存)。
+        # 走 Python 代理时每张图都要排队经壳转一手, 且失败要依次试
+        # 代理/DoH/直连三条链路(各 12 秒), 一张烂图就能卡 30 秒以上,
+        # 整个封面墙要几十秒才出。这是封面慢的根因。
+        # 个别站有防盗链、必须带 Referer 时, 可用 ext 打开:
+        #   {"picProxy": true}
+        self.pic_proxy = False
+        self._img_cache = {}  # url -> (body, ctype, expire_ts), 仅代理模式用
+        self._img_lock = threading.Lock()
+        # HTTP 长连接池: host -> (HTTPSConnection, 过期时间)。
+        # 每次请求重建 TLS 要 0.3~0.5 秒, 复用后翻页明显更快。
+        self._conns = {}
+        self._conn_lock = threading.Lock()
 
     def _ranked_by_cost(self):
         """排序: 上次成功的域名第一, 其余按实测成功耗时(快→慢),
@@ -648,6 +700,9 @@ class Spider(Spider):
                     self.proxy_str = _pv if "://" in _pv else "http://" + _pv
                 else:
                     self.proxy_str = _detect_local_proxy() or ""
+                # 封面是否强制走本地代理(有防盗链的站才需要, 默认关)
+                if "picProxy" in cfg:
+                    self.pic_proxy = bool(cfg.get("picProxy"))
         except Exception:
             pass
         self._host_rank = None
@@ -692,9 +747,24 @@ class Spider(Spider):
         return model
 
     def _proxy_pic(self, url):
-        """封面走壳的本地代理（getProxyUrl 自带 ?do=py），由 Python 下载。"""
+        """封面地址处理。
+
+        默认直接返回原图 URL: 播放器/壳自己的图片栈是并行下载 + 有磁盘
+        缓存, 几十张封面几百毫秒就铺满了。
+        走本地代理(proxy://do=py)时每张图都要经 Python 排队转一手, 而且
+        下载失败还要依次试"代理 / DoH / 直连"三条链路(每条 12 秒超时),
+        一张连不上的图就能卡 30 秒, 封面墙整体要几十秒才出。
+        实测封面源 images.67c6c7a.com 单张 1.8~2MB, 走代理单张 23~72 秒。
+
+        所以只有 ext 显式打开 picProxy 时才走代理(给有防盗链的站用)。
+        """
         url = str(url or "").strip()
         if not url or "://" not in url:
+            return url
+        if url.startswith("//"):
+            url = "https:" + url
+        url = _fast_pic(url)
+        if not getattr(self, "pic_proxy", False):
             return url
         try:
             base = self.getProxyUrl(True)
@@ -837,13 +907,99 @@ class Spider(Spider):
         resp.close()
         return code, text
 
+    def _fast_post(self, host, path, headers, form):
+        """带 gzip + 连接复用的 POST(分类/搜索/详情的主通道)。
+
+        实测(2026-12-21, 同一台机器):
+          普通 urllib 每次新建 TLS: 0.87s
+          加 Accept-Encoding: gzip:  0.56~0.74s(响应 34KB -> 20KB)
+          复用连接(keep-alive):      0.39~0.55s
+        接口返回的加密信封是 34KB JSON, 这里三招都用上, 翻页体验差别明显。
+        失败返回 None, 交给 _http_post 的回退链。
+        """
+        key = host.split("://", 1)[-1]
+        conn = None
+        # 取连接时直接把它从池子里"借走"(pop), 用完再放回。
+        # 这样多个线程(详情页就是两路并发)不会同时拿同一条连接 ——
+        # http.client 的连接对象不是线程安全的, 共用会串包或直接报错,
+        # 在慢速机顶盒上更容易踩到。
+        with self._conn_lock:
+            ent = self._conns.pop(key, None)
+            if ent and ent[1] > time.time():
+                conn = ent[0]
+            else:
+                conn = None
+        hd = dict(headers)
+        hd["Accept-Encoding"] = "gzip"
+        body = urllib.parse.urlencode(form).encode("utf-8")
+        for attempt in (0, 1):
+            try:
+                if conn is None:
+                    # 超时 30 秒与其它链路一致: 机顶盒/安卓4 的网络慢,
+                    # 给 15 秒容易误判, 误判后还要多等一轮回退, 反而更慢。
+                    conn = http.client.HTTPSConnection(
+                        key, 443, timeout=30, context=_CTX)
+                conn.request("POST", path, body=body, headers=hd)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = int(resp.status)
+                if (resp.getheader("Content-Encoding") or "").lower() == "gzip":
+                    # 声明了 gzip 却解不开(中间设备改包/截断/老设备 zlib 差异),
+                    # 绝对不能把乱码往下传 —— 上层 json.loads 会失败, 分类就空了。
+                    # 这里直接当本次快速通道失败, 交给回退链重来。
+                    try:
+                        raw = gzip.decompress(raw)
+                    except Exception as ge:
+                        _gz_log("gzip broken, fallback: %s" % str(ge)[:80])
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                        return None
+                # 成功后放回池子, 下次同域名请求就能省掉一次 TLS 握手
+                if status == 200:
+                    with self._conn_lock:
+                        if key not in self._conns:  # 已有别的线程放回来了就不重复
+                            self._conns[key] = (conn, time.time() + 60)
+                        else:
+                            try:
+                                conn.close()
+                            except Exception:
+                                pass
+                return status, raw.decode("utf-8", "ignore")
+            except Exception as e:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                conn = None
+                if attempt:  # 第二次还失败就放弃, 让上层走回退链
+                    _gz_log("fast post %s fail: %s" % (key, str(e)[:100]))
+                    return None
+        return None
+
     def _http_post(self, url, headers, form):
         """返回 (status, text); 超时 30 秒(嗷呜的 OkHttp 超时)。
         扫到手机 VPN 代理时先走带代理的 urllib(油管源同款路子, 壳 Python
         不走系统 VPN, 必须显式接管), 再走壳通道, 最后 Java;
-        没代理时先走 DoH urllib(嗷呜直连同款: DoH 拿真 IP + SNI,
-        绕过运营商 DNS 污染), 再走壳通道, 再 Java, 最后普通 urllib。"""
+        没代理时先走 gzip + 连接复用的快速通道, 再走 DoH urllib(嗷呜直连
+        同款: DoH 拿真 IP + SNI, 绕过运营商 DNS 污染), 再壳通道, 再 Java。"""
         _px = getattr(self, "proxy_str", "") or ""
+        if not _px:
+            # 快速通道: gzip + keep-alive, 比每次重建 TLS 快一半。
+            # 整段包 try: 老设备上 http.client/gzip 万一有兼容问题(或
+            # 被中间设备插了奇怪的东西), 也不能让分类直接变空, 必须
+            # 老老实实回退到下面的 DoH / 代理 / 壳通道链路。
+            parts = url.split("/", 3)
+            if len(parts) == 4 and parts[0] == "https:":
+                try:
+                    host = "https://" + parts[2]
+                    path = "/" + parts[3]
+                    got = self._fast_post(host, path, headers, form)
+                    if got and got[0] == 200:
+                        return got
+                except Exception as e:
+                    _gz_log("fast path err, fallback: %s" % str(e)[:100])
         if _px:
             _gz_log("post %s via proxy %s" % (url.split("/")[2], _px))
             try:
@@ -999,7 +1155,60 @@ class Spider(Spider):
                 item = self._vod_item(obj, home=home)
                 if item and item["vod_id"]:
                     out.append(item)
+        if home:
+            self._fix_home_pics(out)
         return out
+
+    def _fix_home_pics(self, items):
+        """首页封面换成详情接口给的小图。
+
+        choiceList 给的 c_pic 是 images.jjawa.com 上的 1.8MB 原图, 这个域名
+        没有缩略图接口(试过 cdn-cgi/query/oss 各种参数都不认), 首页 20 条
+        封面就要下 30MB+, 铺图要几十秒。
+        而同一个 vod_id 走详情接口拿到的 vod_pic 是 img2.ms39pn.com 上
+        压缩好的 10~20KB 小图。这里并发补一次, 只改封面不动别的字段。
+        失败就保留原图地址, 不影响列表。
+        """
+        if not items:
+            return
+        if getattr(self, "pic_proxy", False):
+            return  # 代理模式下由 localProxy 自己处理, 不必再打接口
+        targets = [it for it in items if "jjawa" in str(it.get("vod_pic") or "")]
+        if not targets:
+            return
+        lock = threading.Lock()
+
+        def one(it):
+            vid = it["vod_id"]
+            if not vid:
+                return
+            try:
+                data = self._api("/App/IndexPlay/playInfo", {
+                    "token_id": self.token_id, "vod_id": vid,
+                    "mobile_time": str(int(time.time())), "token": self.token,
+                }) or {}
+                vi = data.get("vodInfo") or {}
+                pic = str(vi.get("vod_pic") or "").strip()
+                if not pic:
+                    return
+                fast = _fast_pic(pic)
+                if "ms39pn" not in fast and "67c6c7a" not in fast:
+                    return
+                with lock:
+                    it["vod_pic"] = fast
+            except Exception:
+                pass
+
+        threads = []
+        for it in targets[:40]:  # 首屏通常 20~40 个, 再多意义不大
+            th = threading.Thread(target=one, args=(it,))
+            th.daemon = True
+            th.start()
+            threads.append(th)
+        # 最多等 4 秒: 超时的就保留原图地址, 绝不为了封面把首页拖住
+        deadline = time.time() + 4.0
+        for th in threads:
+            th.join(max(0, deadline - time.time()))
 
     # ---------------- TVBox 接口 ----------------
     def _fetch_filters(self):
@@ -1127,10 +1336,19 @@ class Spider(Spider):
                 pass
 
         def _vurl():
+            # 这个接口服务端固定要 3.6 秒, 但同一部剧的集数列表不会变,
+            # 单独缓存 30 分钟: 返回详情后再进同一部剧能直接秒开。
+            hit = self._mem_get("gz_vurl_" + vod_id, 1)
+            if hit:
+                vurl_box[0] = hit
+                return
             try:
-                vurl_box[0] = self._api("/App/Resource/Vurl/show",
-                                       {"vurl_cloud_id": "2",
-                                        "vod_d_id": vod_id}) or {}
+                got = self._api("/App/Resource/Vurl/show",
+                                {"vurl_cloud_id": "2",
+                                 "vod_d_id": vod_id}) or {}
+                if got.get("list"):
+                    self._mem_set("gz_vurl_" + vod_id, got, 1800)
+                vurl_box[0] = got
             except Exception:
                 pass
 
@@ -1278,8 +1496,16 @@ class Spider(Spider):
             typ = str(params.get("type") or "img")
             if not url or typ != "img":
                 return [404, "text/plain", b"bad request", {}]
+            # 内存缓存: 壳翻页/回退时会重复请求同一张图, 命中就不必再下
+            now = time.time()
+            with self._img_lock:
+                hit = self._img_cache.get(url)
+            if hit and hit[2] > now:
+                return [200, hit[1], hit[0], {}]
             _gz_log("localProxy img %s" % url[:120])
             # 回退链：本机代理 → DoH 直连 → 系统 DNS 直连（安卓4 电视 DoH 可能不通）
+            # 超时从 12 秒压到 6 秒: 封面是缩略图, 6 秒还下不完说明这条链路
+            # 基本废了, 继续等只会让整面封面墙卡住。
             plain = urllib.request.build_opener(
                 urllib.request.ProxyHandler({}),
                 urllib.request.HTTPSHandler(context=_CTX))
@@ -1293,7 +1519,7 @@ class Spider(Spider):
                     req = urllib.request.Request(
                         url, headers={"User-Agent": "okhttp/3.12.0",
                                       "Accept": "image/*,*/*;q=0.8"})
-                    with opener.open(req, timeout=12) as resp:
+                    with opener.open(req, timeout=6) as resp:
                         body = resp.read()
                         ctype = resp.headers.get("Content-Type") or "image/jpeg"
                     if body:
@@ -1303,6 +1529,14 @@ class Spider(Spider):
             if not body:
                 _gz_log("img proxy fetch fail: %s" % str(last)[:150])
                 return [404, "text/plain", b"empty", {}]
+            # 缓存 10 分钟; 上限 40 张, 超了丢最早的一条(电视盒内存小)
+            with self._img_lock:
+                if len(self._img_cache) >= 40:
+                    try:
+                        self._img_cache.pop(next(iter(self._img_cache)))
+                    except Exception:
+                        pass
+                self._img_cache[url] = (body, ctype, now + 600)
             return [200, ctype, body, {}]
         except Exception as e:
             _gz_log("img proxy fail: %s" % str(e)[:150])
