@@ -83,6 +83,12 @@ AUDIO_EXT = ('.m4a', '.mp3', '.aac', '.flac', '.wav', '.ogg', '.ape', '.wma',
 def _is_audio_name(name):
     return str(name or "").lower().endswith(AUDIO_EXT)
 
+def _is_iso_name(name):
+    return str(name or "").lower().endswith(".iso")
+
+def _is_unplayable_name(name):
+    return _is_audio_name(name) or _is_iso_name(name)
+
 
 # ===================== 网盘免扫集成 (UC / 夸克 / 移动云盘) =====================
 PAN_RES = [
@@ -998,6 +1004,18 @@ def _line_ok(items, expected=0):
         return not expected
     return min(nums) == 1
 
+def _max_ep_in_lines(lines):
+    mx = 0
+    for ln in lines or []:
+        for it in ln.get("items") or []:
+            _, ep = _ep_num(it.get("file_name", ""))
+            if ep is not None:
+                try:
+                    mx = max(mx, int(ep))
+                except Exception:
+                    pass
+    return mx
+
 def _max_line_items(lines):
     n = 0
     for ln in lines or []:
@@ -1214,7 +1232,7 @@ def _disk_title(vid):
             if not isinstance(ln, dict):
                 continue
             items = [it for it in (ln.get("items") or [])
-                     if not _is_audio_name(it.get("file_name"))]
+                     if not _is_unplayable_name(it.get("file_name"))]
             if not items or not _line_starts_ep1(items):
                 continue
             out.append({"kind": ln.get("kind") or "", "source": ln.get("source") or "",
@@ -1223,6 +1241,22 @@ def _disk_title(vid):
         return out
     except Exception:
         return []
+
+def _disk_need_refresh(vid):
+    try:
+        data = _disk_load()
+        ent = (data.get("titles") or {}).get(str(vid))
+        return bool(isinstance(ent, dict) and ent.get("need_refresh"))
+    except Exception:
+        return False
+
+def _disk_has_max(vid):
+    try:
+        data = _disk_load()
+        ent = (data.get("titles") or {}).get(str(vid))
+        return bool(isinstance(ent, dict) and ent.get("max_ep") == 2)
+    except Exception:
+        return False
 
 def _disk_updated(vid):
     try:
@@ -1244,7 +1278,7 @@ def _disk_bad(vid):
         pass
     return []
 
-def _disk_save_title(vid, title, year, bests):
+def _disk_save_title(vid, title, year, bests, max_done=False):
     try:
         if not bests:
             return
@@ -1263,7 +1297,7 @@ def _disk_save_title(vid, title, year, bests):
             if (kind, url) in bad_keys:
                 continue
             items = [it for it in _sort_eps(r.get("items") or [])
-                     if not _is_audio_name(it.get("file_name"))]
+                     if not _is_unplayable_name(it.get("file_name"))]
             if not items or not _line_starts_ep1(items):
                 continue
             lines.append({"kind": kind, "source": r.get("source") or "",
@@ -1272,7 +1306,7 @@ def _disk_save_title(vid, title, year, bests):
         if not lines:
             return
         titles[str(vid)] = {"v": 3, "title": title, "year": year, "updated": time.time(),
-                            "lines": lines, "bad": bad}
+                            "lines": lines, "bad": bad, "max_ep": 2 if max_done else 0}
         _disk_save(data)
     except Exception:
         pass
@@ -1321,6 +1355,7 @@ def _disk_remove_line(vid, kind, link, fid=""):
             return
         ent["lines"] = kept
         ent["updated"] = time.time()
+        ent["need_refresh"] = True
         bad = ent.get("bad") or []
         for r in removed:
             if r.get("url"):
@@ -1525,7 +1560,7 @@ def _mipan_get_token(force=False, timeout=12):
 def _mipan_search_type(s, tok, key, typ, timeout=8):
     try:
         _mipan_gap()
-        body = {"kw": key, "page": 1, "sort": "rel", "alive": False, "type": typ}
+        body = {"kw": key, "page": 1, "sort": "new", "alive": True, "type": typ}
         hdr = {"X-Mipan-Token": tok, "Referer": "https://www.mipan.so/",
                "Origin": "https://www.mipan.so"}
         t = _http_post_json(s, "https://www.mipan.so/api/v2/search", body, hdr, timeout=timeout)
@@ -1602,14 +1637,14 @@ def _pan_src_mipan_v1(key, timeout=8):
     except Exception:
         return []
 
-def _pan_src_mipan_inner(key, timeout=8):
+def _pan_src_mipan_inner(key, timeout=8, types=None):
     out = []
     try:
         s = _mipan_session()
         tok = _mipan_get_token()
         if tok:
             seen = set()
-            for typ in ("mobile", "uc", "quark"):
+            for typ in (types or ("mobile", "uc", "quark")):
                 if time.time() < _MIPAN_TOKEN.get("cool", 0):
                     break
                 items = _mipan_search_type(s, tok, key, typ, timeout)
@@ -1645,14 +1680,22 @@ def _pan_src_mipan_inner(key, timeout=8):
         pass
     if not out:
         out = _pan_src_mipan_v1(key, timeout)
+        if types:
+            allowed = {"mobile": "移动云盘", "uc": "UC", "quark": "夸克"}
+            want = set(allowed.get(t, "") for t in types)
+            out = [x for x in out if x.get("kind") in want]
     return out
 
-def _pan_src_mipan(key, timeout=8):
+def _pan_src_mipan(key, timeout=8, types=None):
     try:
         with _MIPAN_LOCK:
-            return _pan_src_mipan_inner(key, timeout)
+            return _pan_src_mipan_inner(key, timeout, types)
     except Exception:
         return []
+
+def _pan_src_mipan_mobile(key, timeout=8):
+    """单独请求觅盘移动云盘，不混入 UC/夸克。"""
+    return _pan_src_mipan(key, timeout, types=("mobile",))
 
 _PAN_PROVIDERS = (
     ("盘搜3", _pan_src_pansou),
@@ -1664,47 +1707,41 @@ def _pan_search_all(key, timeout=7):
     hit = _cache_get(ck)
     if hit is not None:
         return hit
-    results = []
-    lock = threading.Lock()
-    done = {"n": 0}
+    res = []
 
-    def worker(nm, fn):
+    def merge(extra):
+        seen = set(_link_key(x.get("url")) for x in res)
+        for x in extra or []:
+            k = _link_key(x.get("url"))
+            if k and k not in seen:
+                seen.add(k)
+                res.append(x)
+
+    # 觅盘优先：移动云盘单独请求，其余类型也先走觅盘
+    try:
+        merge(_pan_src_mipan_mobile(key, timeout))
+    except Exception:
+        pass
+    try:
+        merge(_pan_src_mipan(key, timeout, types=("uc", "quark")))
+    except Exception:
+        pass
+
+    # 盘搜3 兜底：只补觅盘完全没有返回的网盘类型
+    have = set(x.get("kind") or "" for x in res)
+    missing = []
+    for typ, kind in (("mobile", "移动云盘"), ("uc", "UC"), ("quark", "夸克")):
+        if kind not in have:
+            missing.append(kind)
+    if missing:
         try:
-            lst = fn(key, timeout)
+            pansou = _pan_src_pansou(key, timeout) or []
         except Exception:
-            lst = []
-        if lst:
-            with lock:
-                results.extend(lst)
-        with lock:
-            done["n"] += 1
-
-    ths = []
-    for nm, fn in _PAN_PROVIDERS:
-        th = threading.Thread(target=worker, args=(nm, fn))
-        th.daemon = True
-        th.start()
-        ths.append(th)
-    start = time.time()
-    deadline = start + timeout
-    while time.time() < deadline:
-        with lock:
-            finished = done["n"] >= len(_PAN_PROVIDERS)
-        if finished:
-            break
-        time.sleep(0.05)
-    with lock:
-        snapshot = list(results)
-    seen = set()
-    uniq = []
-    for it in snapshot:
-        k = _link_key(it.get("url"))
-        if not k or k in seen:
-            continue
-        seen.add(k)
-        uniq.append(it)
-    _cache_set(ck, uniq, 1800 if uniq else 60)
-    return uniq
+            pansou = []
+        extra = [x for x in pansou if (x.get("kind") or "") in missing]
+        merge(extra)
+    _cache_set(ck, res, 1800 if res else 60)
+    return res
 
 def _first_id(ids):
     if isinstance(ids, dict):
@@ -1737,6 +1774,7 @@ def _norm_title(s):
 def _base_title(title):
     t = str(title or "").strip()
     t = re.sub(r"[（(]\s*(?:19|20)\d{2}\s*[)）]", "", t)
+    t = re.sub(r"\s+(?:19|20)\d{2}\s*$", "", t)
     t = re.sub(r"\s*(?:第[一二三四五六七八九十百零两0-9]+季|年番\s*\d*|全\s*\d+\s*集|已完结|更新至.*)$", "", t)
     return t.strip(" -_·:：")
 
@@ -2549,21 +2587,47 @@ class Spider(Spider):
                 expected = int(subj.get("episodes_count") or 0)
             except Exception:
                 expected = 0
+            base_title = _base_title(title)
+            main_title = re.split(r"[：:]", title, 1)[0].strip()
+            max_mode = False
+            search_title = title
+            if base_title and base_title != title:
+                max_mode = True
+                search_title = base_title
+            elif main_title and main_title != title and len(main_title) >= 2 and expected >= 10:
+                max_mode = True
+                search_title = main_title
+            match_title = search_title if max_mode else title
             cached = _disk_title(vid)
             if cached and expected:
                 cached = [ln for ln in cached
                           if _line_ok(ln.get("items"), expected)
-                          and _title_matches(ln.get("title"), title)]
+                          and _title_matches(ln.get("title"), match_title)]
+            if expected >= 20 and cached and _max_ep_in_lines(cached) > expected:
+                max_mode = True
+                match_title = search_title if max_mode else title
             need_refresh = not cached
+            if cached and _disk_need_refresh(vid):
+                need_refresh = True
             if cached and expected and _max_line_items(cached) < expected:
                 if time.time() - _disk_updated(vid) > 6 * 3600:
                     need_refresh = True
+            if max_mode and cached and not _disk_has_max(vid):
+                need_refresh = True
             bests = cached
             if need_refresh:
-                base_title = _base_title(title)
-                search_title = base_title if (base_title and base_title != title) else title
                 cands = _pan_search_all(search_title)
-                ranked = _rank_cands(cands, title, year, expected)
+                if expected >= 20:
+                    cand_max = 0
+                    for c in cands:
+                        try:
+                            cand_max = max(cand_max, _ep_estimate(c.get("title")))
+                        except Exception:
+                            pass
+                    if cand_max > expected:
+                        max_mode = True
+                match_title = search_title if max_mode else title
+                ranked = _rank_cands(cands, match_title, year, expected)
                 bad = _disk_bad(vid)
                 if bad:
                     bad_keys = set()
@@ -2572,13 +2636,28 @@ class Spider(Spider):
                             bad_keys.add((b.get("kind") or "", b.get("url") or ""))
                     ranked = [c for c in ranked
                               if ((c.get("kind") or ""), (c.get("url") or "")) not in bad_keys]
-                new_bests = self._pick_best_shares(ranked, expected)
+                new_bests = self._pick_best_shares(ranked, expected, max_episodes=max_mode)
+                if not new_bests:
+                    # 常规候选全部失效时，深度展开更多盘搜3候选
+                    new_bests = self._pick_best_shares(ranked, expected, deep=True, max_episodes=max_mode)
                 if new_bests:
                     if cached and _max_line_items(new_bests) < _max_line_items(cached):
                         bests = cached
                     else:
                         bests = new_bests
-                        _disk_save_title(vid, title, year, bests)
+                        _disk_save_title(vid, title, year, bests, max_done=max_mode)
+            if max_mode and bests:
+                max_ep = 0
+                for ln in bests:
+                    for it in ln.get("items") or []:
+                        _, ep = _ep_num(it.get("file_name", ""))
+                        if ep is not None:
+                            try:
+                                max_ep = max(max_ep, int(ep))
+                            except Exception:
+                                pass
+                if max_ep > expected:
+                    expected = max_ep
             pic_obj = subj.get("pic") or {}
             pic = pic_obj.get("normal") or pic_obj.get("large") or ""
             if pic:
@@ -2600,13 +2679,13 @@ class Spider(Spider):
                 for best in bests:
                     kind = best.get("kind") or ""
                     items = [it for it in _sort_eps(best.get("items") or [])
-                             if not _is_audio_name(it.get("file_name"))]
+                             if not _is_unplayable_name(it.get("file_name"))]
                     if expected:
                         items = [it for it in items
                                  if it.get("_ep") is None or int(it.get("_ep") or 0) <= expected]
                     if not items or not _line_ok(items, expected):
                         continue
-                    if expected and not _title_matches(best.get("title"), title):
+                    if expected and not _title_matches(best.get("title"), match_title):
                         continue
                     label = {"UC": "UC免扫", "夸克": "夸克免扫", "移动云盘": "移动云盘"}.get(kind, kind)
                     src = best.get("source") or ""
@@ -2808,7 +2887,7 @@ class Spider(Spider):
             elif kind == "移动云盘":
                 items = YidongDrive().list_videos(link, limit=200, depth=4) or []
             if items:
-                items = [it for it in items if not _is_audio_name(it.get("file_name"))]
+                items = [it for it in items if not _is_unplayable_name(it.get("file_name"))]
             if items:
                 mp = re.search(r"[?&]pwd=([A-Za-z0-9]+)", link or "")
                 pwd = mp.group(1) if mp else ""
@@ -2823,7 +2902,7 @@ class Spider(Spider):
         except Exception:
             return []
 
-    def _pick_best_shares(self, ranked, expected=0):
+    def _pick_best_shares(self, ranked, expected=0, deep=False, max_episodes=False):
         try:
             by_kind = {}
             seen = set()
@@ -2838,6 +2917,17 @@ class Spider(Spider):
                 by_kind.setdefault(kind, []).append(c)
             chosen = []
             per_map = {"夸克": 4, "UC": 4, "移动云盘": 2}
+            deep_map = {"夸克": 100, "UC": 20, "移动云盘": 10}
+            chosen_keys = set()
+
+            def _add(arr, n):
+                for c in arr[:n]:
+                    k = _link_key(c.get("url"))
+                    if not k or k in chosen_keys:
+                        continue
+                    chosen_keys.add(k)
+                    chosen.append(c)
+
             for kind, lst in by_kind.items():
                 srcs = {}
                 for c in lst:
@@ -2846,10 +2936,21 @@ class Spider(Spider):
                 if len(srcs) == 1:
                     per = max(per, 4)
                 for src, arr in srcs.items():
-                    chosen.extend(arr[:per])
+                    p = per
+                    if deep:
+                        p = deep_map.get(kind, 10)
+                        if src == "觅盘":
+                            p = min(p, 8)
+                    _add(arr, p)
+                if max_episodes:
+                    extra_n = {"夸克": 25, "UC": 12, "移动云盘": 6}.get(kind, 10)
+                    extra = sorted(lst, key=lambda x: _ep_estimate(x.get("title")),
+                                   reverse=True)[:extra_n]
+                    _add(extra, extra_n)
             if not chosen:
                 return []
-            chosen = chosen[:20]
+            limit = 160 if deep else (64 if max_episodes else 20)
+            chosen = chosen[:limit]
             results = []
             lock = threading.Lock()
 
