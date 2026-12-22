@@ -163,6 +163,15 @@
       "filterable": 1
     },
     {
+      "key": "py_韩剧tv[剧]",
+      "name": "韩剧tv[剧].py",
+      "type": 3,
+      "api": "./韩剧tv[剧].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
       "key": "py_iysdq1_spider[采]",
       "name": "iysdq1_spider[采].py",
       "type": 3,
