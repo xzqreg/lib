@@ -907,12 +907,12 @@ class YidongDrive:
         url = self._force_hq(url)
         return {"parse": 0, "url": url, "header": {"User-Agent": self._HEADERS["User-Agent"]}}
 
-_EP_PREFIX = {"UC": "U", "夸克": "Q", "小飞机": "F", "蓝奏": "L", "移动云盘": "Y"}
+_EP_PREFIX = {"UC": "U", "夸克": "Q", "小飞机": "F", "蓝奏": "L", "移动云盘": "Y", "115": "H"}
 
 def _ep_encode(kind, item):
     payload = {k: item.get(k, "") for k in
                ("fid", "pwd_id", "share_fid_token", "link_id", "host", "file_name",
-                "stoken", "passcode", "link", "cache_key")}
+                "stoken", "passcode", "link", "cache_key", "url")}
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
     return _EP_PREFIX[kind] + "~" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
@@ -1394,6 +1394,82 @@ def _http_post_json(session, url, body, headers=None, timeout=8):
 _MIPAN_TOKEN = {"token": "", "exp": 0, "session": None, "cool": 0, "last": 0}
 _MIPAN_LOCK = threading.Lock()
 _MIPAN_V1_TOKEN = {"token": "", "exp": 0}
+
+HUB8090 = "http://211.158.139.203:8090"
+
+def _hub8090_get_json(url, timeout=8):
+    try:
+        s = make_session()
+        t = http_get(s, url, timeout=timeout)
+        return json.loads(t)
+    except Exception:
+        return {}
+
+def _pan_src_8090(key, timeout=8):
+    try:
+        url = (HUB8090 + "/api/media/works?" +
+               urlencode({"keyword": key, "limit": 20}))
+        j = _hub8090_get_json(url, timeout)
+        items = ((j.get("data") or {}).get("items")) or []
+    except Exception:
+        return []
+    out = []
+    seen = set()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        name = str(it.get("name") or "").strip()
+        wk = str(it.get("work_key") or "").strip()
+        if not name or not wk:
+            continue
+        if not _title_matches(name, key):
+            continue
+        if wk in seen:
+            continue
+        seen.add(wk)
+        year = str(it.get("year") or "").strip()
+        title = name + ((" (%s)" % year) if year else "")
+        link = HUB8090 + "/api/media/work?work_key=" + quote(wk)
+        out.append({"url": link, "title": title, "kind": "115", "source": "115"})
+        if len(out) >= 3:
+            break
+    return out
+
+def _expand_8090(link, timeout=8):
+    try:
+        j = _hub8090_get_json(link, timeout)
+        items = ((j.get("data") or {}).get("items")) or []
+    except Exception:
+        return []
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        ep = it.get("episode")
+        sid = it.get("source_link_id")
+        if ep is None or not sid:
+            continue
+        try:
+            ep = int(ep)
+        except Exception:
+            continue
+        season = it.get("season") or 1
+        try:
+            season = int(season)
+        except Exception:
+            season = 1
+        if season > 1:
+            fname = "第%d季 第%02d集" % (season, ep)
+        else:
+            fname = "第%02d集" % ep
+        direct = (HUB8090 + "/play/" + str(sid) + "/" +
+                  quote(str(it.get("strm_name") or it.get("name") or "video.mp4")))
+        out.append({"file_name": fname, "size": it.get("file_size") or 0,
+                    "fid": str(it.get("id") or ""), "link": link, "url": direct,
+                    "pwd_id": "", "share_fid_token": "", "link_id": str(sid),
+                    "season": season})
+    out.sort(key=lambda x: (x.get("season", 1), _ep_num(x.get("file_name", ""))[1] or 0))
+    return out
 
 def _pan_src_pansou(key, timeout=8):
     try:
@@ -2640,6 +2716,28 @@ class Spider(Spider):
                 if not new_bests:
                     # 常规候选全部失效时，深度展开更多盘搜3候选
                     new_bests = self._pick_best_shares(ranked, expected, deep=True, max_episodes=max_mode)
+                if not new_bests:
+                    # 仍无可用线路时，请求 8090 的 115 媒体库补集
+                    try:
+                        extra = _pan_src_8090(search_title, 8) or []
+                    except Exception:
+                        extra = []
+                    if extra:
+                        seen_keys = set(_link_key(x.get("url")) for x in cands)
+                        for x in extra:
+                            k = _link_key(x.get("url"))
+                            if k and k not in seen_keys:
+                                seen_keys.add(k)
+                                cands.append(x)
+                        ranked = _rank_cands(cands, match_title, year, expected)
+                        if bad:
+                            bkeys = set()
+                            for b in bad:
+                                if isinstance(b, dict):
+                                    bkeys.add(((b.get("kind") or ""), (b.get("url") or "")))
+                            ranked = [c for c in ranked
+                                      if ((c.get("kind") or ""), (c.get("url") or "")) not in bkeys]
+                        new_bests = self._pick_best_shares(ranked, expected, deep=True, max_episodes=max_mode)
                 if new_bests:
                     if cached and _max_line_items(new_bests) < _max_line_items(cached):
                         bests = cached
@@ -2687,7 +2785,7 @@ class Spider(Spider):
                         continue
                     if expected and not _title_matches(best.get("title"), match_title):
                         continue
-                    label = {"UC": "UC免扫", "夸克": "夸克免扫", "移动云盘": "移动云盘"}.get(kind, kind)
+                    label = {"UC": "UC免扫", "夸克": "夸克免扫", "移动云盘": "移动云盘", "115": "115网盘"}.get(kind, kind)
                     src = best.get("source") or ""
                     eps = []
                     link = best.get("url") or ""
@@ -2886,6 +2984,8 @@ class Spider(Spider):
                 items = QuarkDrive(getattr(self, "_quark_cookie", "")).list_videos(link, limit=500) or []
             elif kind == "移动云盘":
                 items = YidongDrive().list_videos(link, limit=200, depth=4) or []
+            elif kind == "115":
+                items = _expand_8090(link) or []
             if items:
                 items = [it for it in items if not _is_unplayable_name(it.get("file_name"))]
             if items:
@@ -3124,6 +3224,10 @@ class Spider(Spider):
                 rst = self._quark_play(info)
             elif kind == "移动云盘":
                 rst = self.yd.play(info.get("fid", ""), info.get("link_id", ""))
+            elif kind == "115":
+                rst = {"parse": 0, "url": info.get("url") or "",
+                       "header": {"User-Agent": MOBILE_UA,
+                                  "Referer": HUB8090 + "/"}}
             else:
                 rst = {"parse": 0, "url": ""}
             if not isinstance(rst, dict):
