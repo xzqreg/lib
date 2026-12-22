@@ -77,6 +77,12 @@ VIDEO_EXT = ('.mp4', '.mkv', '.ts', '.iso', '.rmvb', '.avi', '.mov', '.mpeg', '.
 def _is_video_name(name):
     return str(name or "").lower().endswith(VIDEO_EXT)
 
+AUDIO_EXT = ('.m4a', '.mp3', '.aac', '.flac', '.wav', '.ogg', '.ape', '.wma',
+             '.m4b', '.opus', '.amr', '.alac', '.mid', '.mka')
+
+def _is_audio_name(name):
+    return str(name or "").lower().endswith(AUDIO_EXT)
+
 
 # ===================== 网盘免扫集成 (UC / 夸克 / 移动云盘) =====================
 PAN_RES = [
@@ -977,6 +983,21 @@ def _line_starts_ep1(items):
             nums.append(int(ep))
     return (not nums) or (min(nums) == 1)
 
+def _line_ok(items, expected=0):
+    nums = []
+    for it in items or []:
+        ep = it.get("_ep")
+        if ep is None:
+            _, ep = _ep_num(it.get("file_name", ""))
+        if ep is not None:
+            try:
+                nums.append(int(ep))
+            except Exception:
+                pass
+    if not nums:
+        return not expected
+    return min(nums) == 1
+
 def _max_line_items(lines):
     n = 0
     for ln in lines or []:
@@ -1192,7 +1213,8 @@ def _disk_title(vid):
         for ln in ent.get("lines") or []:
             if not isinstance(ln, dict):
                 continue
-            items = ln.get("items") or []
+            items = [it for it in (ln.get("items") or [])
+                     if not _is_audio_name(it.get("file_name"))]
             if not items or not _line_starts_ep1(items):
                 continue
             out.append({"kind": ln.get("kind") or "", "source": ln.get("source") or "",
@@ -1240,7 +1262,8 @@ def _disk_save_title(vid, title, year, bests):
             url = r.get("url") or ""
             if (kind, url) in bad_keys:
                 continue
-            items = _sort_eps(r.get("items") or [])
+            items = [it for it in _sort_eps(r.get("items") or [])
+                     if not _is_audio_name(it.get("file_name"))]
             if not items or not _line_starts_ep1(items):
                 continue
             lines.append({"kind": kind, "source": r.get("source") or "",
@@ -1740,7 +1763,21 @@ def _title_season(t):
     m = re.search(r"\bS(\d{1,2})\b", t, re.I)
     return int(m.group(1)) if m else 0
 
-def _rank_cands(cands, title, year=""):
+def _title_matches(title, query):
+    q = _norm_title(query)
+    t = _norm_title(title)
+    if not q:
+        return True
+    if not t:
+        return False
+    if q in t or t in q:
+        return True
+    try:
+        return difflib.SequenceMatcher(None, q, t).ratio() >= 0.45
+    except Exception:
+        return False
+
+def _rank_cands(cands, title, year="", expected=0):
     q = _norm_title(title)
     scored = []
     for it in cands or []:
@@ -1761,6 +1798,8 @@ def _rank_cands(cands, title, year=""):
         est = _ep_estimate(it.get("title"))
         if est:
             score += min(est, 300) // 10
+            if expected and est >= expected:
+                score += 25
         ttl = str(it.get("title") or "")
         ts = _title_season(title)
         cs = _title_season(ttl)
@@ -1769,9 +1808,8 @@ def _rank_cands(cands, title, year=""):
         yrs = re.findall(r"(?:19|20)\d{2}", ttl)
         if year and yrs and str(year) not in yrs:
             score -= 80
-        low = ttl.lower()
-        if any(w in low for w in ("有声", "广播剧", "小说", "txt", "epub", "全本", "作者", "前传")):
-            score -= 120
+        if not _title_matches(ttl, title):
+            score -= 100
         it["_score"] = score
         scored.append(it)
     scored.sort(key=lambda x: x.get("_score", 0), reverse=True)
@@ -2512,6 +2550,10 @@ class Spider(Spider):
             except Exception:
                 expected = 0
             cached = _disk_title(vid)
+            if cached and expected:
+                cached = [ln for ln in cached
+                          if _line_ok(ln.get("items"), expected)
+                          and _title_matches(ln.get("title"), title)]
             need_refresh = not cached
             if cached and expected and _max_line_items(cached) < expected:
                 if time.time() - _disk_updated(vid) > 6 * 3600:
@@ -2521,7 +2563,7 @@ class Spider(Spider):
                 base_title = _base_title(title)
                 search_title = base_title if (base_title and base_title != title) else title
                 cands = _pan_search_all(search_title)
-                ranked = _rank_cands(cands, title, year)
+                ranked = _rank_cands(cands, title, year, expected)
                 bad = _disk_bad(vid)
                 if bad:
                     bad_keys = set()
@@ -2557,11 +2599,14 @@ class Spider(Spider):
             if bests:
                 for best in bests:
                     kind = best.get("kind") or ""
-                    items = _sort_eps(best.get("items") or [])
+                    items = [it for it in _sort_eps(best.get("items") or [])
+                             if not _is_audio_name(it.get("file_name"))]
                     if expected:
                         items = [it for it in items
                                  if it.get("_ep") is None or int(it.get("_ep") or 0) <= expected]
-                    if not items or not _line_starts_ep1(items):
+                    if not items or not _line_ok(items, expected):
+                        continue
+                    if expected and not _title_matches(best.get("title"), title):
                         continue
                     label = {"UC": "UC免扫", "夸克": "夸克免扫", "移动云盘": "移动云盘"}.get(kind, kind)
                     src = best.get("source") or ""
@@ -2763,6 +2808,8 @@ class Spider(Spider):
             elif kind == "移动云盘":
                 items = YidongDrive().list_videos(link, limit=200, depth=4) or []
             if items:
+                items = [it for it in items if not _is_audio_name(it.get("file_name"))]
+            if items:
                 mp = re.search(r"[?&]pwd=([A-Za-z0-9]+)", link or "")
                 pwd = mp.group(1) if mp else ""
                 for it in items:
@@ -2808,7 +2855,7 @@ class Spider(Spider):
 
             def work(c):
                 items = self._expand(c.get("kind"), c.get("url"))
-                if items and _line_starts_ep1(items):
+                if items and _line_ok(items, expected):
                     with lock:
                         results.append({"kind": c.get("kind"), "url": c.get("url"),
                                         "items": items, "title": c.get("title", ""),
