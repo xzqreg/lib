@@ -64,15 +64,6 @@
       "filterable": 1
     },
     {
-      "key": "py_极速追剧[优]",
-      "name": "极速追剧[优].py",
-      "type": 3,
-      "api": "./极速追剧[优].py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1
-    },
-    {
       "key": "py_橘汁[优]",
       "name": "橘汁[优].py",
       "type": 3,
@@ -109,19 +100,28 @@
       "filterable": 1
     },
     {
-      "key": "py_ik4k[剧]",
-      "name": "ik4k[剧].py",
+      "key": "py_mino秒播[优]",
+      "name": "mino秒播[优].py",
       "type": 3,
-      "api": "./ik4k[剧].py",
+      "api": "./mino秒播[优].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
     },
     {
-      "key": "py_mino秒播[剧]",
-      "name": "mino秒播[剧].py",
+      "key": "py_韩小圈[优]",
+      "name": "韩小圈[优].py",
       "type": 3,
-      "api": "./mino秒播[剧].py",
+      "api": "./韩小圈[优].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
+      "key": "py_ik4k[剧]",
+      "name": "ik4k[剧].py",
+      "type": 3,
+      "api": "./ik4k[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
@@ -154,19 +154,28 @@
       "filterable": 1
     },
     {
-      "key": "py_韩小圈[剧]",
-      "name": "韩小圈[剧].py",
+      "key": "py_韩剧tv[剧]",
+      "name": "韩剧tv[剧].py",
       "type": 3,
-      "api": "./韩小圈[剧].py",
+      "api": "./韩剧tv[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
     },
     {
-      "key": "py_韩剧tv[剧]",
-      "name": "韩剧tv[剧].py",
+      "key": "py_极速追剧[剧]",
+      "name": "极速追剧[剧].py",
       "type": 3,
-      "api": "./韩剧tv[剧].py",
+      "api": "./极速追剧[剧].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
+      "key": "py_韩剧网[剧]",
+      "name": "韩剧网[剧].py",
+      "type": 3,
+      "api": "./韩剧网[剧].py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1
