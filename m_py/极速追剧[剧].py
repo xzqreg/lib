@@ -5,7 +5,7 @@
   filterable: 1,
   quickSearch: 1,
   title: '极速追剧',
-  lang: 'hipy',
+  lang: 'hipy'
 })
 """
 """
@@ -22,6 +22,7 @@
     播放一律返回源站直链，由播放器自己处理
 """
 
+import os
 import re
 import sys
 import json
@@ -29,15 +30,26 @@ import time
 
 import requests
 
-# ===== 安卓4 (Pyramid/Chaquopy) / TVBox / Termux 兼容层 =====
+# ===== 安卓4 (Pyramid/Chaquopy) / TVBox / 手机壳 / Termux 兼容层 =====
+# 参考 4kys：先把源目录和上级目录加入 sys.path，再导入 base.spider
 try:
-    sys.path.append("..")
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except Exception:
+    _HERE = os.getcwd()
+for _p in (_HERE, os.path.join(_HERE, "..")):
+    if _p and _p not in sys.path:
+        sys.path.append(_p)
+
+try:
     from base.spider import Spider as BaseSpider
     RUN_IN_TVBOX = True
 except Exception:
     RUN_IN_TVBOX = False
 
     class BaseSpider(object):
+        def getDependence(self): return []
+        def searchContentPage(self, key, pg="1"):
+            return self.searchContent(key, False, pg)
         def init(self, extend=""): pass
         def destroy(self): pass
         def getName(self): return "极速追剧"
@@ -60,16 +72,29 @@ class Spider(BaseSpider):
     RETRY_GAP = 2.5                   # 每次重试间隔（秒）
     PLAY_DEADLINE = 20                # 单条线路最多磨这么久（秒），约 8 次机会
 
-    # 安卓壳会调这个拿依赖清单；APK 里已内置 requests，其它一律不用
+    def __init__(self, query_params=None, t4_api=None, *args, **kwargs):
+        # 手机壳 / 4kys 兼容：Spider() / Spider(query_params) / Spider(query_params, t4_api) 都不报错
+        try:
+            super(Spider, self).__init__()
+        except Exception:
+            pass
+        self._ext_arg = query_params if query_params else t4_api
+        self.extend = ""
+        self.init(self._ext_arg or "")
+
+    # 安卓壳会调这个拿依赖清单；4kys 的写法：APK 已内置 requests，不让壳去 pip 装
     def getDependence(self):
-        return ["requests"]
+        return []
 
     def getName(self):
         return "极速追剧"
 
     def init(self, extend=""):
+        if not extend and getattr(self, "_ext_arg", None):
+            extend = self._ext_arg
         # 安卓端 extend 可能是 JSON 字符串：{"host": "..."} 用来换域名
         cfg = self._safe_dict(extend)
+        self.extend = extend or ""
         self.host = str(cfg.get("host") or "https://jisuzhuiju.com").rstrip("/")
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -77,7 +102,16 @@ class Spider(BaseSpider):
                           "Chrome/120.0.0.0 Safari/537.36",
             "Referer": self.host + "/",
         }
+        try:
+            if getattr(self, "session", None) is not None:
+                self.session.close()
+        except Exception:
+            pass
         self.session = requests.Session()
+        try:
+            self.session.verify = False
+        except Exception:
+            pass
         self.session.headers.update(self.headers)
         self.line_name_map = {
             "bilibili": "哔哩哔哩线路",
@@ -136,7 +170,12 @@ class Spider(BaseSpider):
             {"type_id": "5", "type_name": "短剧"},
         ]
         filters = {c["type_id"]: self._build_filter_objects(c["type_id"]) for c in classes}
-        return {"class": classes, "filters": filters}
+        result = {"class": classes, "filters": filters}
+        try:
+            result["list"] = self.homeVideoContent().get("list", [])
+        except Exception:
+            result["list"] = []
+        return result
 
     def homeVideoContent(self):
         try:
@@ -263,11 +302,25 @@ class Spider(BaseSpider):
                     "limit": 0, "total": 0}
 
     # ---------------- 详情 ----------------
+    @staticmethod
+    def _first_id(ids):
+        """ids 在手机/安卓端可能是 JSON 数组串 / 逗号串 / 单值，统一取第一个。"""
+        if isinstance(ids, (list, tuple)):
+            return str(ids[0]).strip() if ids else ""
+        s = str(ids or "").strip()
+        if s.startswith("["):
+            try:
+                v = json.loads(s)
+                if isinstance(v, list) and v:
+                    return str(v[0]).strip()
+            except Exception:
+                pass
+        return s.split(",")[0].strip()
+
     def detailContent(self, ids=None):
-        ids = self._safe_list(ids)
-        if not ids:
+        vod_id = self._first_id(ids)
+        if not vod_id:
             return {"list": []}
-        vod_id = str(ids[0])
         try:
             rsp = self.session.get(f"{self.host}/detail/{vod_id}.html", timeout=10)
             rsp.encoding = "utf-8"
@@ -357,8 +410,24 @@ class Spider(BaseSpider):
         except Exception:
             return {"list": []}
 
-    # 安卓壳（FongMi/Pyramid）翻页搜索走这个
-    def searchContentPage(self, key="", quick=False, pg="1"):
+    # 安卓壳（FongMi/Pyramid）翻页搜索走这个；不同壳传参个数不一样
+    def searchContentPage(self, *args, **kwargs):
+        key = args[0] if len(args) > 0 else kwargs.get("key", "")
+        quick = False
+        pg = "1"
+        if len(args) >= 3:
+            quick, pg = args[1], args[2]
+        elif len(args) == 2:
+            a1 = args[1]
+            if isinstance(a1, bool):
+                quick = a1
+            elif isinstance(a1, int) or (isinstance(a1, str) and a1.strip().isdigit()):
+                pg = a1
+            else:
+                quick = bool(a1)
+        else:
+            quick = kwargs.get("quick", False)
+            pg = kwargs.get("pg", kwargs.get("page", "1"))
         return self.searchContent(key, quick, pg)
 
     # 安卓壳要求的空实现：不走本源的本地代理转发
@@ -423,14 +492,14 @@ class Spider(BaseSpider):
 
     def playerContent(self, flag="", id="", vipFlags=None):
         id = str(id or "")
-        parts = id.split("|")
-        if len(parts) != 3:
-            return {"parse": 1, "url": "", "msg": "id 格式错误"}
-        vod_id, play_from, index = parts
         header = {
             "User-Agent": self.headers["User-Agent"],
             "Referer": self.host + "/",
         }
+        parts = id.split("|")
+        if len(parts) != 3:
+            return {"parse": 1, "playUrl": "", "url": "", "header": header, "msg": "id 格式错误"}
+        vod_id, play_from, index = parts
 
         ck = "%s|%s|%s" % (vod_id, play_from, index)
         hit = self._cache_get(ck)
@@ -439,7 +508,7 @@ class Spider(BaseSpider):
 
         data, err = self._play_api(vod_id, play_from, index)
         if data is None:
-            return {"parse": 1, "url": "", "msg": "解析失败: %s" % err}
+            return {"parse": 1, "playUrl": "", "url": "", "header": header, "msg": "解析失败: %s" % err}
 
         # 源站用 mode 区分：native = 直链，iframe = 需要外部解析页
         mode = str(data.get("mode") or "native").lower()
@@ -449,7 +518,7 @@ class Spider(BaseSpider):
                 if isinstance(data.get("data"), dict) else ""
         if not play_url:
             msg = data.get("msg") or "接口未返回播放地址"
-            return {"parse": 1, "url": "", "msg": str(msg)}
+            return {"parse": 1, "playUrl": "", "url": "", "header": header, "msg": str(msg)}
 
         # 源站下发的 headers 优先
         extra = data.get("headers")
