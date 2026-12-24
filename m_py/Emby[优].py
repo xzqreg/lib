@@ -9,7 +9,7 @@
 })
 """
 """
-Emby / Jellyfin 账号源（PY 版）· v7（自动探测 类型/年份 筛选 + 分类缓存 + 详情缓存；播放直连，无代理）
+Emby / Jellyfin 账号源（PY 版）· v8（自动探测 类型/年份 筛选：类型改 类型Id 验证后过滤；分类缓存 + 详情缓存；播放直连，无代理）
 
 ★ 账号管理（两种写法，二选一）：
   ① 直接改本文件顶部的变量（优先级最高）：
@@ -30,6 +30,11 @@ Emby / Jellyfin 账号源（PY 版）· v7（自动探测 类型/年份 筛选 +
 ★ 分类筛选：登录后自动探测每个媒体库的 类型(/Genres) 与 年份(/Years)，
   在 homeContent 的 filters 里返回；categoryContent 按 extend 里的
   genre / year 值去筛选，不用手动配置。
+  · 类型：自动判断服务器认哪个参数——GenreIds=<类型Id> 还是 Genres=<名称>，
+    用「不筛选总数 vs 带筛选总数」对比验证后才用（yuchu.tv 这类 4.7 只认
+    GenreIds，Genres=名称 会被直接忽略）。
+  · 年份：/Years 404 或 Years= 被忽略时不显示年份筛选（宁可不显示，
+    也不显示一个选了没反应的筛选项）。
 
 依赖：requests（安卓4 APK 已内置），Python 3.8 语法，无第三方依赖。
 """
@@ -63,7 +68,7 @@ UA = "Mozilla/5.0"
 CONF_NAME = "emby_account.json"
 
 # ★ 账号 / 密码 / 服务器：直接改这里（优先级最高，留空则看 extend）
-SERVER = "https://cdn.aurx.top"   # 服务器地址，可带端口
+SERVER = "https://yuchu.tv"   # 服务器地址，可带端口
 PORT = "443"                           # 端口，留空默认 443
 USERNAME = "qqboy12"                # 登录账号
 PASSWORD = "OgJFl2Sv"               # 登录密码
@@ -151,6 +156,9 @@ class Spider(_BaseSpider):
         self._filter_cache = {}
         self._category_cache = {}
         self._detail_cache = {}
+        self._genre_mode = ""      # 类型筛选参数：id=GenreIds / name=Genres（""=未测）
+        self._year_mode = ""       # 年份：on=Years= 生效 / off=被忽略（""=未测）
+        self._years_ok = None      # /Years 接口是否可用（None=未测）
 
         self.sess = requests.Session()
         try:
@@ -168,6 +176,9 @@ class Spider(_BaseSpider):
         self._detail_cache = {}
         self._category_cache = {}
         self._filter_cache = {}
+        self._genre_mode = ""
+        self._year_mode = ""
+        self._years_ok = None
         return None
 
     # ------------------------------------------------------------ 工具
@@ -408,8 +419,89 @@ class Spider(_BaseSpider):
         return result
 
     # ------------------------------------------------------------ 筛选探测
+    def _count_items(self, tid, extra=None):
+        """只要 TotalRecordCount（Limit=1），用来验证筛选参数是否真的生效。"""
+        p = {
+            "ParentId": tid,
+            "IncludeItemTypes": "Movie,Series",
+            "Recursive": "true",
+            "Limit": "1",
+        }
+        if extra:
+            p.update(extra)
+        j = self._get("/Users/%s/Items" % self.user_id, p)
+        return int(j.get("TotalRecordCount") or 0)
+
+    def _detect_genre_mode(self, tid, pairs):
+        """服务器认哪个「类型」参数：GenreIds=<Id> 还是 Genres=<名称>。
+
+        有的 4.7 服务器（如 yuchu.tv）只认 GenreIds=，Genres=名称 被直接忽略；
+        官方 4.10 两种都认。用「不筛选总数 vs 带筛选总数」对比验证，
+        谁真的把结果变小就固定用谁，验证一次后整个实例复用。
+        """
+        mode = getattr(self, "_genre_mode", "")
+        if mode:
+            return mode
+        if not pairs:
+            return ""
+        try:
+            base = self._count_items(tid)
+        except Exception as e:
+            self._log("类型参数探测失败: %s" % e)
+            return ""
+        if base <= 0:
+            return ""
+        for gid, name in pairs[:3]:
+            if not gid:
+                continue
+            try:
+                if self._count_items(tid, {"GenreIds": gid}) != base:
+                    self._genre_mode = "id"
+                    return "id"
+            except Exception:
+                pass
+        for gid, name in pairs[:3]:
+            if not name:
+                continue
+            try:
+                if self._count_items(tid, {"Genres": name}) != base:
+                    self._genre_mode = "name"
+                    return "name"
+            except Exception:
+                pass
+        return ""
+
+    def _detect_year_mode(self, tid, years):
+        """/Years 能返回不等于 Years= 生效（实测有服务器把 Years= 忽略）。
+
+        用最新/最老两个年份对比总条数，真的变小才算生效。"""
+        mode = getattr(self, "_year_mode", "")
+        if mode:
+            return mode
+        try:
+            base = self._count_items(tid)
+        except Exception as e:
+            self._log("年份参数探测失败: %s" % e)
+            return ""
+        if base <= 0:
+            return ""
+        for y in years[:2]:
+            try:
+                if self._count_items(tid, {"Years": str(y)}) != base:
+                    self._year_mode = "on"
+                    return "on"
+            except Exception:
+                pass
+        self._year_mode = "off"
+        return "off"
+
     def _view_filters(self, tid):
-        """自动探测某个媒体库的筛选条件：类型(/Genres) + 年份(/Years)。"""
+        """自动探测某个媒体库的筛选条件：类型(/Genres) + 年份(/Years)。
+
+        · 类型：优先用 类型Id 走 GenreIds=（yuchu.tv 这类 4.7 只认这个），
+          服务器不认 Id 才退回 Genres=名称。筛选值 v 跟着模式走（Id 或 名称）。
+        · 年份：/Years 404 或 Years= 不生效时不显示年份筛选。
+        """
         tid = str(tid or "")
         if not tid:
             return []
@@ -425,35 +517,42 @@ class Spider(_BaseSpider):
             "IncludeItemTypes": "Movie,Series",
             "Recursive": "true",
         }
+        pairs = []
         try:
             j = self._get("/Genres", dict(base, SortBy="SortName", SortOrder="Ascending"))
-            names = []
             for x in (j.get("Items") or []):
                 n = str(x.get("Name") or "").strip()
-                if n and n not in names:
-                    names.append(n)
-            if names:
+                gid = str(x.get("Id") or "").strip()
+                if n and all(p[1] != n for p in pairs):
+                    pairs.append((gid, n))
+            if pairs:
+                mode = self._detect_genre_mode(tid, pairs)
                 vals = [{"n": "全部", "v": ""}]
-                for n in names:
-                    vals.append({"n": n, "v": n})
+                for gid, n in pairs:
+                    v = gid if (mode == "id" and gid) else n
+                    vals.append({"n": n, "v": v})
                 out.append({"key": "genre", "name": "类型", "init": "全部", "value": vals})
         except Exception as e:
             self._log("探测类型失败(%s): %s" % (tid, e))
-        try:
-            j = self._get("/Years", base)
-            years = []
-            for x in (j.get("Items") or []):
-                n = str(x.get("Name") or "").strip()
-                if n.isdigit():
-                    years.append(int(n))
-            years = sorted(set(years), reverse=True)
-            if years:
-                vals = [{"n": "全部", "v": ""}]
-                for y in years:
-                    vals.append({"n": str(y), "v": str(y)})
-                out.append({"key": "year", "name": "年份", "init": "全部", "value": vals})
-        except Exception as e:
-            self._log("探测年份失败(%s): %s" % (tid, e))
+        # /Years 整个服务器都不通时只试一次，省得每个库都 404 一遍
+        if getattr(self, "_years_ok", None) is not False:
+            try:
+                j = self._get("/Years", base)
+                self._years_ok = True
+                years = []
+                for x in (j.get("Items") or []):
+                    n = str(x.get("Name") or "").strip()
+                    if n.isdigit():
+                        years.append(int(n))
+                years = sorted(set(years), reverse=True)
+                if years and self._detect_year_mode(tid, years) == "on":
+                    vals = [{"n": "全部", "v": ""}]
+                    for y in years:
+                        vals.append({"n": str(y), "v": str(y)})
+                    out.append({"key": "year", "name": "年份", "init": "全部", "value": vals})
+            except Exception as e:
+                self._years_ok = False
+                self._log("探测年份失败(%s): %s" % (tid, e))
         cache[tid] = out
         return out
 
@@ -513,10 +612,24 @@ class Spider(_BaseSpider):
             "EnableImageTypes": "Primary",
             "Limit": str(self.PAGE_SIZE),
         }
+        try:
+            self._auth()          # 冷启动先登录，_view_filters 也要用 user_id
+        except Exception as e:
+            self._log("categoryContent 登录失败: %s" % e)
+        # 取筛选（有缓存）顺便拿到「类型」用哪种参数：id=GenreIds / name=Genres
+        fs = []
+        try:
+            fs = self._view_filters(tid)
+        except Exception as e:
+            self._log("categoryContent 取筛选失败: %s" % e)
+        genre_mode = getattr(self, "_genre_mode", "")
         genre = str(ext.get("genre") or "").strip()
         year = str(ext.get("year") or "").strip()
         if genre:
-            params["Genres"] = genre
+            if genre_mode == "id":
+                params["GenreIds"] = genre
+            else:
+                params["Genres"] = genre
         if year:
             params["Years"] = year
         cache = getattr(self, "_category_cache", None)
@@ -544,13 +657,10 @@ class Spider(_BaseSpider):
             lst, pagecount = [], page
         # 分类页的 filters 必须是 dict {key: [{n, v}, ...]}
         filters = {}
-        try:
-            for f in self._view_filters(tid):
-                k = f.get("key")
-                if k:
-                    filters[k] = f.get("value") or []
-        except Exception as e:
-            self._log("categoryContent 取筛选失败: %s" % e)
+        for f in fs:
+            k = f.get("key")
+            if k:
+                filters[k] = f.get("value") or []
         pagecount = max(1, int(pagecount))
         result = {
             "list": lst,
