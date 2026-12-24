@@ -118,6 +118,15 @@
       "filterable": 1
     },
     {
+      "key": "py_Emby[优]",
+      "name": "Emby[优].py",
+      "type": 3,
+      "api": "./Emby[优].py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1
+    },
+    {
       "key": "py_ik4k[剧]",
       "name": "ik4k[剧].py",
       "type": 3,
