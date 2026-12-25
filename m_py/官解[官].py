@@ -3,7 +3,6 @@
 """
 官解（腾讯/爱奇艺/芒果/优酷 四平台聚合）
 - 采集：腾讯走 TW 官采（多 host 并发竞速，哪个快用哪个）；爱奇艺/芒果/优酷走官方 API
-- 播放：洛雪线路(lxyy竞速) → fy4k → 4K直解(txnp) → 原始直链
 - 适配：安卓 4.x APK（Python 3.8 + requests + pycryptodome 烧进 APK）
 """
 import re
